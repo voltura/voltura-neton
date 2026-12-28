@@ -181,6 +181,25 @@ internal static class Program
         return sample.A > 200 && (enabled ? sample.G > sample.R * 1.3 && sample.G > sample.B * 1.15 : sample.R > sample.G * 1.3 && sample.R > sample.B * 1.3);
     }
 
+    private sealed class ScrollProbe : NativeWindow, IDisposable
+    {
+        public int Appearances { get; private set; }
+        public ScrollProbe(Panel viewport) => AssignHandle(viewport.Handle);
+        protected override void WndProc(ref Message m)
+        {
+            // WM_STYLECHANGED, GWL_STYLE. Catch transient WS_VSCROLL or WS_HSCROLL
+            // even when both have disappeared before the click handler returns.
+            if (m.Msg == 0x7D && m.WParam.ToInt32() == -16)
+            {
+                int before = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam);
+                int after = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 4);
+                if ((after & ~before & 0x00300000) != 0) Appearances++;
+            }
+            base.WndProc(ref m);
+        }
+        public void Dispose() => ReleaseHandle();
+    }
+
     private static async Task RenderUiAsync(string directory)
     {
         Directory.CreateDirectory(directory);
@@ -213,6 +232,9 @@ internal static class Program
         Require(content.Bottom <= viewport.ClientSize.Height && !viewport.VerticalScroll.Visible &&
             !viewport.HorizontalScroll.Visible && Control<Button>(form, "TurnOn").Enabled,
             $"partial recovery fits above footer at {form.DeviceDpi} DPI ({content.Bottom}/{viewport.ClientSize.Height})");
+        using var scrollProbe = new ScrollProbe(viewport);
+        form.SetConnectionDetails(true);
+        form.SetConnectionDetails(false);
         previewSettings.Theme = "Light";
         form.ApplyTheme();
         form.SetConnectionDetails(true);
@@ -230,6 +252,7 @@ internal static class Program
         for (int i = 0; i < 5; i++) await form.TickAsync();
         Require(invalidations == 0, $"five unchanged polls cause no switch repaints (observed {invalidations})");
         form.SetConnectionDetails(false);
+        Require(scrollProbe.Appearances == 0, $"no transient scrollbar during dark and light expand/collapse (observed {scrollProbe.Appearances})");
         previewSettings.Theme = "Dark";
         previewSettings.RestoreAdapterIds.Clear();
         form.ApplyTheme();

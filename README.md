@@ -4,6 +4,8 @@ Turn your PC's internet access on or off from the icon next to the clock.
 
 **[Website](https://neton.voltura.se/)** · **[Download for Windows](https://github.com/voltura/voltura-neton/releases/latest)**
 
+[Version 1.0.16](https://github.com/voltura/voltura-neton/releases/tag/v1.0.16) fixes a scrollbar flash when expanding connection details.
+
 [Version 1.0.15](https://github.com/voltura/voltura-neton/releases/tag/v1.0.15) fixes high-DPI clipping, reduces redraws, and adds About NetOn to Settings.
 
 [Version 1.0.14](https://github.com/voltura/voltura-neton/releases/tag/v1.0.14) fixes missing Windows 11 adapters, improves recovery after switching off, and refreshes the main window and settings. See the [fix register](verification/1.0.14-fixes.md) for individual issues and evidence.

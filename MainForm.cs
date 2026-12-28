@@ -406,19 +406,21 @@ internal sealed class MainForm : Form
     internal void SetConnectionDetails(bool visible)
     {
         detailsExpanded = visible;
-        connectionDetails.Visible = visible;
-        detailsToggle.Symbol = visible ? ButtonSymbol.Collapse : ButtonSymbol.Expand;
-        detailsToggle.Text = visible ? "Hide connection details" : "Show connection details";
-        detailsToggle.AccessibleDescription = visible ? "Connection details expanded" : "Connection details collapsed";
+        // Grow before showing the rows and hide them before shrinking. Otherwise
+        // AutoScroll briefly creates a native scrollbar in the collapsed viewport.
         if (visible && WindowState == FormWindowState.Normal && ClientSize.Height < LogicalToDeviceUnits(604))
         {
             var screen = Screen.FromControl(this).WorkingArea;
             collapsedHeight = Height;
             int height = Math.Min(screen.Height, Height + LogicalToDeviceUnits(604) - ClientSize.Height);
-            SetBounds(Left, Top, Width, height, BoundsSpecified.Height);
+            int top = Top + height > screen.Bottom ? Math.Max(screen.Top, screen.Bottom - height) : Top;
+            SetBounds(Left, top, Width, height, BoundsSpecified.Y | BoundsSpecified.Height);
             expandedHeight = Height;
-            if (Bottom > screen.Bottom) Top = Math.Max(screen.Top, screen.Bottom - Height);
         }
+        connectionDetails.Visible = visible;
+        detailsToggle.Symbol = visible ? ButtonSymbol.Collapse : ButtonSymbol.Expand;
+        detailsToggle.Text = visible ? "Hide connection details" : "Show connection details";
+        detailsToggle.AccessibleDescription = visible ? "Connection details expanded" : "Connection details collapsed";
         if (!visible)
         {
             // Undo automatic growth only. Preserve any size the user chose.
