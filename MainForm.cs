@@ -18,7 +18,6 @@ internal sealed class MainForm : Form
     private readonly TableLayoutPanel connectionDetails = new() { Name = "ConnectionDetails", AutoSize = true, Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
     private readonly ModernButton detailsToggle = new() { Name = "DetailsToggle", Text = "Show connection details", Symbol = ButtonSymbol.Expand, Quiet = true, Dock = DockStyle.Fill, Size = new Size(230, 44), MinimumSize = Size.Empty, Margin = new Padding(0, 9, 0, 0) };
     private readonly InsetRow statusRow = new() { Name = "StatusPanel", ColumnCount = 3, Padding = new Padding(14, 6, 16, 6) };
-    private readonly Panel statusDivider = new() { Dock = DockStyle.Fill, Size = new Size(1, 1), Margin = new Padding(10, 14, 16, 14) };
     private readonly TableLayoutPanel statusText = new() { AutoSize = true, ColumnCount = 1, RowCount = 2, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty };
     private int collapsedHeight, expandedHeight;
     private readonly Func<CancellationToken, Task<string>> externalIpLookup;
@@ -117,13 +116,21 @@ internal sealed class MainForm : Form
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int row = 0; row < content.RowCount; row++) content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 27));
         statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         statusText.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         statusText.Controls.Add(status, 0, 0);
         statusText.Controls.Add(stateDescription, 0, 1);
         statusRow.Controls.Add(stateGlyph, 0, 0);
-        statusRow.Controls.Add(statusDivider, 1, 0);
+        // A docked divider feeds its scaled height back into an auto-sized row.
+        // Draw the rule inside the gap so it can never determine panel height.
+        statusRow.Paint += (_, e) =>
+        {
+            int x = stateGlyph.Right + LogicalToDeviceUnits(10);
+            int inset = LogicalToDeviceUnits(20);
+            using var pen = new Pen(AppTheme.Border, Math.Max(1, DeviceDpi / 120f));
+            e.Graphics.DrawLine(pen, x, inset, x, statusRow.Height - inset);
+        };
         statusRow.Controls.Add(statusText, 2, 0);
         content.Controls.Add(statusRow, 0, 0);
         var buttons = new TableLayoutPanel { Name = "ToggleButtons", AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 14, 0, 14) };
@@ -571,7 +578,7 @@ internal sealed class MainForm : Form
         {
             if (exiting) return;
             bool retrySave = enable && preferences.RecoveryClearPending;
-            changeError = retrySave ? $"Windows restored the connections. NetOn could not save the update. Choose Turn on to retry saving.\n{ex.Message}" : ex.Message;
+            changeError = retrySave ? $"Windows restored the connections. NetOn could not save the update. Choose Retry save to try again.\n{ex.Message}" : ex.Message;
             RenderErrors();
             PresentFailure(retrySave ? "Could not save the restored connections" : enable ? "Could not turn internet on" : "Could not turn internet off");
             try
@@ -613,7 +620,6 @@ internal sealed class MainForm : Form
         bool? state = AdapterState;
         Color backdrop = AppTheme.StatusBackground(Changing ? null : state);
         statusRow.BackColor = statusText.BackColor = stateGlyph.BackColor = status.BackColor = stateDescription.BackColor = backdrop;
-        statusDivider.BackColor = AppTheme.Border;
         stateDescription.ForeColor = AppTheme.Ink;
         bool busy = service.ChangePending;
         bool canToggle = !Changing && !busy && (state.HasValue || CanRestore);
@@ -625,30 +631,41 @@ internal sealed class MainForm : Form
             externalIp.Length > 0 ? externalIp : activeIpRead is not null ? "checking…" : "unavailable");
         copyIpButton.Enabled = !Changing && state == true && externalIp.Length > 0;
         copyIp.Enabled = !Changing && state == true && activeIpRead is null;
-        turnOn.Enabled = !Changing && !busy && (state == false || CanRestore || (state == true && preferences.RecoveryClearPending));
-        if (turnOn.Tag as bool? != preferences.RecoveryClearPending)
+        bool retrySave = state == true && preferences.RecoveryClearPending;
+        bool restoring = state == true && CanRestore;
+        bool hasDisabledTarget = restoring && snapshot.Any(a => a.Disabled && preferences.RestoreAdapterIds.Contains(a.Id));
+        bool unavailable = restoring && preferences.RestoreAdapterIds.Except(snapshot.Where(a => a.Enabled).Select(a => a.Id)).Any();
+        turnOn.Enabled = !Changing && !busy && (state == false || CanRestore || retrySave);
+        string action = retrySave ? "Retry save" : !restoring ? "Turn on" :
+            hasDisabledTarget ? "Restore adapters" : unavailable ? "Retry restore" : "Finish restore";
+        if (!Equals(turnOn.Tag, action))
         {
-            turnOn.Tag = preferences.RecoveryClearPending;
-            hints.SetToolTip(turnOn, preferences.RecoveryClearPending ? "Retry saving the restored connections" : "Turn internet access on");
+            turnOn.Tag = action;
+            turnOn.Quiet = restoring || retrySave;
+            turnOn.Text = action;
+            hints.SetToolTip(turnOn, retrySave ? "Save the restored connections again" :
+                !restoring ? "Turn internet access on" : hasDisabledTarget ? "Restore previously enabled adapters" :
+                unavailable ? "Check for the missing adapters and retry recovery" : "Clear the completed recovery record");
         }
         turnOff.Enabled = !Changing && state == true;
         UpdateMenuSwitch(Changing ? null : state);
+        string scheduled = schedule.Due is null ? "" : "\nScheduled: " + scheduleSummary.Text;
+        var icon = (Changing ? null : state) switch { true => customOn ?? onIcon, false => customOff ?? offIcon, null => unknownIcon };
+        if (tray.Icon != icon) tray.Icon = icon;
+        if (Icon != icon) Icon = icon;
         if (pendingChange is bool enabling)
         {
             status.Text = enabling ? "Turning on…" : "Turning off…";
             status.ForeColor = AppTheme.Muted;
-            tray.Icon = Icon = unknownIcon;
             stateGlyph.State = null;
-            stateDescription.Text = enabling ? "Enabling network adapters…" : "Disabling network adapters…";
+            stateDescription.Text = (enabling ? "Enabling network adapters…" : "Disabling network adapters…") + scheduled;
             stateGlyph.AccessibleName = trayToggle.AccessibleName = status.Text;
             stateGlyph.AccessibleDescription = trayToggle.AccessibleDescription = trayToggle.ToolTipText = stateDescription.Text;
             tray.Text = enabling ? "NetOn — turning internet ON" : "NetOn — turning internet OFF";
-            if (schedule.Due is not null) stateDescription.Text += "\nScheduled: " + scheduleSummary.Text;
             return;
         }
 
         stateGlyph.State = state;
-        tray.Icon = Icon = state switch { true => customOn ?? onIcon, false => customOff ?? offIcon, null => unknownIcon };
         trayToggle.ToolTipText = state switch
         {
             true => "Turn Internet connection Off", false => "Turn Internet connection On",
@@ -663,12 +680,12 @@ internal sealed class MainForm : Form
             bool empty = hasSnapshot && snapshot.Count == 0;
             status.Text = busy ? "Waiting for Windows" : initialRead ? "Checking…" : empty ? "No adapters found" : "Status unavailable";
             status.ForeColor = AppTheme.Muted;
-            stateDescription.Text = busy ? "Windows is still changing network connections."
+            stateDescription.Text = (busy ? "Windows is still changing network connections."
                 : CanRestore ? "Choose Turn on to restore your previous connections."
                 : snapshot.Any(a => a.IncompleteInventory) ? "Windows returned only part of the adapter list. Select Refresh to try again."
                 : initialRead ? "Reading network adapters…"
                 : empty ? "Check your adapters in Windows Settings, then select Refresh."
-                : "Windows could not confirm the adapter status. Select Refresh to try again.";
+                : "Windows could not confirm the adapter status. Select Refresh to try again.") + scheduled;
             if (CanRestore || busy)
             {
                 stateGlyph.AccessibleName = trayToggle.ToolTipText;
@@ -680,9 +697,10 @@ internal sealed class MainForm : Form
         {
             bool enabled = state.Value;
             status.Text = enabled ? "Internet is on" : "Internet is off";
-            stateDescription.Text = enabled ? "Network access is allowed." : "All detected network adapters are disabled.";
-            if (enabled && preferences.RestoreAdapterIds.Except(snapshot.Where(a => a.Enabled).Select(a => a.Id)).Any())
-                stateDescription.Text += "\nChoose Turn on to restore the remaining connections.";
+            stateDescription.Text = (!enabled ? "All detected network adapters are disabled." :
+                hasDisabledTarget ? "Some saved adapters are still off." :
+                unavailable ? "Some saved adapters are unavailable." :
+                restoring ? "All saved adapters are enabled." : "Network access is allowed.") + scheduled;
             status.ForeColor = enabled ? AppTheme.Positive : AppTheme.Negative;
             tip = $"NetOn: Internet {(enabled ? "ON" : "OFF")}\nClick to turn internet {(enabled ? "OFF" : "ON")}";
             if (announcedState != enabled)
@@ -698,7 +716,6 @@ internal sealed class MainForm : Form
         if (changeError is not null) tip += "\nChange failed. Open NetOn for details.";
         if (schedule.Due is not null)
         {
-            stateDescription.Text += "\nScheduled: " + scheduleSummary.Text;
             tip += "\n" + scheduleSummary.Text;
         }
         // Never show a truncated address in a length-limited Windows tooltip.
@@ -822,9 +839,23 @@ internal sealed class MainForm : Form
         if (read() != enabled) throw new IOException("Windows could not confirm the Start with Windows setting. Try again.");
     }
 
-    internal SettingsForm CreateSettingsForm() => new SettingsForm(preferences, listVoices(),
+    internal SettingsForm CreateSettingsForm()
+    {
+        string theme = preferences.Theme;
+        return new SettingsForm(preferences, listVoices(),
             desktopFeatures && AppSettings.StartWithWindows, SetStartup,
-            () => { if (desktopFeatures) speech.SetMuted(preferences.MuteAllSounds); ApplyTheme(); persistPreferences(); preferenceError = null; RenderErrors(); },
+            () =>
+            {
+                if (desktopFeatures) speech.SetMuted(preferences.MuteAllSounds);
+                if (theme != preferences.Theme)
+                {
+                    theme = preferences.Theme;
+                    ApplyTheme();
+                }
+                persistPreferences();
+                preferenceError = null;
+                RenderErrors();
+            },
             ChooseColor,
             () =>
             {
@@ -833,6 +864,7 @@ internal sealed class MainForm : Form
                 preferences.OffBackground = defaults.OffBackground; preferences.OffForeground = defaults.OffForeground;
                 SavePreferences(); RebuildIcons(); Say("Colors reset");
             });
+    }
 
     private void ChooseColor(bool enabled, bool foreground)
     {
@@ -850,6 +882,7 @@ internal sealed class MainForm : Form
         menuSwitchRendered = false;
         Icon? previousOn = customOn, previousOff = customOff;
         customOn = StatusIcons.Create(true, preferences); customOff = StatusIcons.Create(false, preferences);
+        stateGlyph.Invalidate();
         Render(); previousOn?.Dispose(); previousOff?.Dispose();
     }
 

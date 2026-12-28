@@ -20,6 +20,11 @@ internal sealed class DialogDivider : Control
 
 internal sealed class SettingsForm : Form
 {
+    private sealed class BufferedTable : TableLayoutPanel
+    {
+        public BufferedTable() => DoubleBuffered = true;
+    }
+
     private sealed record Choice(string Id, string Name) { public override string ToString() => Name; }
     private sealed class ColorButton(Func<int> readColor) : ModernButton
     {
@@ -29,7 +34,9 @@ internal sealed class SettingsForm : Form
 
         internal void RefreshColor()
         {
-            AccessibleDescription = $"Current color #{readColor() & 0xFFFFFF:X6}";
+            string description = $"Current color #{readColor() & 0xFFFFFF:X6}";
+            if (description == AccessibleDescription) return;
+            AccessibleDescription = description;
             Invalidate();
         }
 
@@ -70,6 +77,7 @@ internal sealed class SettingsForm : Form
     internal SettingsForm(AppSettings preferences, IReadOnlyList<Speech.VoiceChoice> voices, bool startup,
         Action<bool> setStartup, Action changed, Action<bool, bool> chooseColor, Action resetColors)
     {
+        DoubleBuffered = true;
         this.preferences = preferences;
         SuspendLayout();
         Text = "NetOn settings";
@@ -79,17 +87,33 @@ internal sealed class SettingsForm : Form
         Icon = StatusIcons.Create(true, new AppSettings());
         ShowInTaskbar = false; MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20, 14, 20, 18), ColumnCount = 1, RowCount = 2 };
+        var root = new BufferedTable { Dock = DockStyle.Fill, Padding = new Padding(20, 14, 20, 18), ColumnCount = 1, RowCount = 2 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var scroll = new Panel { Name = "SettingsScroll", Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
-        var layout = new TableLayoutPanel { Name = "SettingsContent", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty, ColumnCount = 1, RowCount = 10 };
+        var layout = new BufferedTable { Name = "SettingsContent", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty, ColumnCount = 1, RowCount = 10 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int i = 0; i < layout.RowCount; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var bold = new Font(Font, FontStyle.Bold);
         Label Section(string text) => new() { Text = text, AutoSize = true, Font = bold, Margin = new Padding(0, 0, 0, 5) };
-        layout.Controls.Add(new Label { Text = "Settings", AutoSize = true, Font = new Font("Segoe UI", 19, FontStyle.Bold), Margin = new Padding(0, 0, 0, 8) });
+        var heading = new BufferedTable { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 8) };
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        heading.Controls.Add(new Label { Text = "Settings", AutoSize = true, Font = new Font("Segoe UI", 19, FontStyle.Bold), Margin = Padding.Empty }, 0, 0);
+        var about = new ModernButton
+        {
+            Name = "SettingsAbout", Text = "About NetOn", Quiet = true, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Right,
+            Padding = new Padding(10, 4, 10, 4), MinimumSize = new Size(104, 32), Margin = Padding.Empty
+        };
+        about.Click += (_, _) =>
+        {
+            using var dialog = new AboutForm();
+            dialog.ShowDialog(this);
+        };
+        heading.Controls.Add(about, 1, 0);
+        layout.Controls.Add(heading);
         layout.Controls.Add(new DialogDivider { Name = "SettingsHeadingRule", Margin = new Padding(0, 0, 0, 14) });
         var start = startupSetting = new ThemedCheckBox { Name = "StartupSetting", Text = "Start with Windows", Checked = startup, AutoSize = true, Margin = new Padding(0, 0, 0, 9) };
         startupState = startup;
@@ -149,7 +173,7 @@ internal sealed class SettingsForm : Form
             catch (Exception) { ReportSaveFailure("Could not change icon colors. Try again."); }
             finally { RefreshColors(); }
         }
-        var colorHeading = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
+        var colorHeading = new BufferedTable { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
         colorHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         colorHeading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var colorLabel = Section("Icon colors");
@@ -185,7 +209,7 @@ internal sealed class SettingsForm : Form
         colors.HandleCreated += (_, _) => FitColors(colors);
         colors.DpiChangedAfterParent += (_, _) => FitColors(colors);
         layout.Controls.Add(colors);
-        var footer = new TableLayoutPanel { Name = "SettingsFooter", AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 12, 0, 0) };
+        var footer = new BufferedTable { Name = "SettingsFooter", AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 12, 0, 0) };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -245,6 +269,7 @@ internal sealed class SettingsForm : Form
             control.Invalidate();
         }
         Paint(this);
+        foreach (var dialog in OwnedForms.OfType<AboutForm>()) dialog.ApplyTheme();
         savedNotice.ForeColor = saveFailed || startupFailed ? AppTheme.Negative : AppTheme.Muted;
         if (IsHandleCreated) { int dark = AppTheme.Dark ? 1 : 0; DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); }
     }

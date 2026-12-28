@@ -24,6 +24,11 @@ internal static class Program
             AdapterChecks.CheckLive();
             return 0;
         }
+        if (args.Length == 2 && args[0] == "--check-popup")
+        {
+            CheckPopup(args[1]);
+            return 0;
+        }
         if (args.Contains("--check-audio-output"))
         {
             using var output = new NAudio.Wave.WaveOut { BufferMilliseconds = 50, NumberOfBuffers = 3 };
@@ -195,6 +200,39 @@ internal static class Program
         previewSettings.Theme = "Dark"; form.ApplyTheme(); Prepare(form);
         using (var dark = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(dark, new Rectangle(Point.Empty, form.Size)); dark.Save(Path.Combine(directory, "neton-app-dark.png")); }
         Require(form.BackColor == AppTheme.Paper && AppTheme.Dark, "dark theme applies to the app window");
+        previewSettings.RestoreAdapterIds = [service.Snapshot[0].Id, Guid.NewGuid()];
+        form.ApplyTheme();
+        Prepare(form);
+        var viewport = Control<Panel>(form, "MainScroll");
+        var content = viewport.Controls[0];
+        using (var partial = new Bitmap(form.Width, form.Height))
+        {
+            form.DrawToBitmap(partial, new Rectangle(Point.Empty, form.Size));
+            partial.Save(Path.Combine(directory, "neton-partial.png"));
+        }
+        Require(content.Bottom <= viewport.ClientSize.Height && !viewport.VerticalScroll.Visible &&
+            !viewport.HorizontalScroll.Visible && Control<Button>(form, "TurnOn").Enabled,
+            $"partial recovery fits above footer at {form.DeviceDpi} DPI ({content.Bottom}/{viewport.ClientSize.Height})");
+        previewSettings.Theme = "Light";
+        form.ApplyTheme();
+        form.SetConnectionDetails(true);
+        Prepare(form);
+        using (var expanded = new Bitmap(form.Width, form.Height))
+        {
+            form.DrawToBitmap(expanded, new Rectangle(Point.Empty, form.Size));
+            expanded.Save(Path.Combine(directory, "neton-partial-expanded.png"));
+        }
+        Require(content.Bottom <= viewport.ClientSize.Height && !viewport.VerticalScroll.Visible &&
+            !viewport.HorizontalScroll.Visible, $"expanded recovery fits above footer at {form.DeviceDpi} DPI ({content.Bottom}/{viewport.ClientSize.Height})");
+        int invalidations = 0;
+        var glyph = Control<SwitchGlyph>(form, "MainSwitch");
+        glyph.Invalidated += (_, _) => invalidations++;
+        for (int i = 0; i < 5; i++) await form.TickAsync();
+        Require(invalidations == 0, $"five unchanged polls cause no switch repaints (observed {invalidations})");
+        form.SetConnectionDetails(false);
+        previewSettings.Theme = "Dark";
+        previewSettings.RestoreAdapterIds.Clear();
+        form.ApplyTheme();
         var contextMenu = (NotifyIcon)typeof(MainForm).GetField("tray", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
         var menu = contextMenu.ContextMenuStrip!; _ = menu.Handle; menu.PerformLayout(); menu.Size = menu.PreferredSize;
         using (var menuImage = new Bitmap(menu.Width, menu.Height)) { menu.DrawToBitmap(menuImage, menu.ClientRectangle); menuImage.Save(Path.Combine(directory, "neton-menu-dark.png")); }
@@ -421,6 +459,42 @@ internal static class Program
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr window, out Rectangle bounds);
+
+    private static void CheckPopup(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-20000, -20000) };
+        var combo = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 310 };
+        owner.Controls.Add(combo);
+        combo.Items.AddRange(["Bluetooth Network Connection", "Ethernet", "Ethernet 2", "Wi-Fi"]);
+        combo.SelectedIndex = 2;
+        _ = owner.Handle;
+        _ = combo.Handle;
+        foreach (string theme in new[] { "Dark", "Light" })
+        {
+            AppTheme.Set(theme);
+            combo.BackColor = AppTheme.Surface;
+            combo.DroppedDown = true;
+            try
+            {
+                var frame = (NativeWindow)typeof(ThemedComboBox).GetField("frame", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(combo)!;
+                if (!GetWindowRect(frame.Handle, out var r)) throw new Exception("Missing popup window");
+                using var capture = new Bitmap(r.Width - r.X, r.Height - r.Y);
+                using (var graphics = Graphics.FromImage(capture))
+                {
+                    var dc = graphics.GetHdc();
+                    try { SendMessage(frame.Handle, 0x317, dc, (IntPtr)14); }
+                    finally { graphics.ReleaseHdc(dc); }
+                }
+                capture.Save(Path.Combine(directory, $"popup-{theme}.png"));
+                Require(combo.DroppedDown && capture.GetPixel(0, 3).ToArgb() == AppTheme.Border.ToArgb() &&
+                    capture.GetPixel(capture.Width - 1, 3).ToArgb() == AppTheme.Border.ToArgb(), $"{theme} native popup has theme frame");
+            }
+            finally { combo.DroppedDown = false; }
+        }
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wparam, IntPtr lparam);
 
     private static void CheckControlPainting(MainForm form)
@@ -498,6 +572,9 @@ internal static class Program
             Prepare(settings);
             var notice = settings.Controls.Find("SettingsSavedNotice", true).Single();
             var done = settings.Controls.Find("SettingsDone", true).Single();
+            var about = settings.Controls.Find("SettingsAbout", true).Single();
+            Require(about.Parent!.ClientRectangle.Contains(about.Bounds) && about.Width >= TextRenderer.MeasureText(about.Text, about.Font).Width &&
+                !about.Bounds.IntersectsWith(about.Parent.Controls[0].Bounds), "About NetOn fits alongside the Settings heading");
             var footer = notice.Parent!;
             Require(notice.Height >= notice.GetPreferredSize(new Size(notice.Width, 0)).Height &&
                 !notice.Bounds.IntersectsWith(done.Bounds) && footer.ClientRectangle.Contains(notice.Bounds) &&

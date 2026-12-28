@@ -120,7 +120,8 @@ internal static class MainFlowChecks
         Check(toggle.State is null, "an unrelated disabled adapter cannot falsely confirm OFF for missing restore targets");
         service.Rows.Add(Dock);
         await form.RefreshAsync();
-        Check(toggle.State == true && Find<Button>(form, "TurnOn").Enabled && Find<Label>(form, "NetworkSummary").Text.Contains("remaining"),
+        Check(toggle.State == true && Find<Button>(form, "TurnOn") is { Enabled: true, Text: "Retry restore" } &&
+            Find<Label>(form, "NetworkSummary").Text.Contains("unavailable"),
             "an enabled adapter does not hide recovery guidance for other pending connections");
         service.Rows = [];
         await form.RefreshAsync();

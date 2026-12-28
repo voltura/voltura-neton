@@ -252,10 +252,11 @@ internal sealed class SwitchGlyph : Button
         get => state;
         set
         {
+            bool changed = state != value;
             state = value;
             AccessibleName = value switch { true => "Turn internet off", false => "Turn internet on", null => "Internet status unavailable" };
             AccessibleDescription = value is null ? null : $"Internet is {(value.Value ? "on" : "off")}";
-            Invalidate();
+            if (changed) Invalidate();
         }
     }
     public SwitchGlyph()

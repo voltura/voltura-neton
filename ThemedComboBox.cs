@@ -4,9 +4,48 @@ using System.Runtime.InteropServices;
 
 namespace Voltura.NetOn;
 
-// Keep the native dropdown, keyboard input and accessibility; paint only its closed face.
+// Retain the native popup, keyboard input and accessibility.
 internal sealed class ThemedComboBox : ComboBox
 {
+    private readonly PopupFrame frame = new();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComboInfo
+    {
+        public int Size;
+        public Rectangle Item, Button;
+        public uint State;
+        public IntPtr Combo, Edit, List;
+    }
+
+    [DllImport("user32.dll")] private static extern bool GetComboBoxInfo(IntPtr combo, ref ComboInfo info);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr window);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rectangle rect);
+
+    // The list is a separate HWND. Owner drawing the rows leaves its one-pixel
+    // non-client border in the Windows accent color.
+    private sealed class PopupFrame : NativeWindow
+    {
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            const int nonClientPaint = 0x85, print = 0x317;
+            if (m.Msg != nonClientPaint && !(m.Msg == print && (m.LParam.ToInt64() & 2) != 0)) return;
+            if (AppTheme.HighContrast || Handle == IntPtr.Zero || !GetWindowRect(Handle, out var r)) return;
+            int width = r.Width - r.X, height = r.Height - r.Y; // native RECT stores right and bottom
+            if (width < 2 || height < 2) return;
+            IntPtr dc = m.Msg == print ? m.WParam : GetWindowDC(Handle);
+            if (dc == IntPtr.Zero) return;
+            try
+            {
+                using var graphics = Graphics.FromHdc(dc);
+                using var pen = new Pen(AppTheme.Border);
+                graphics.DrawRectangle(pen, 0, 0, width - 1, height - 1);
+            }
+            finally { if (m.Msg != print) ReleaseDC(Handle, dc); }
+        }
+    }
     private const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool SizeToContents { get; set; }
@@ -37,7 +76,23 @@ internal sealed class ThemedComboBox : ComboBox
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UpdateMetrics(); }
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); UpdateMetrics(); }
     protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); UpdateMetrics(); }
-    protected override void OnDropDown(EventArgs e) { UpdateMetrics(); base.OnDropDown(e); }
+    protected override void OnDropDown(EventArgs e)
+    {
+        UpdatePopupSize(ItemHeight);
+        var info = new ComboInfo { Size = Marshal.SizeOf<ComboInfo>() };
+        if (GetComboBoxInfo(Handle, ref info) && info.List != frame.Handle)
+        {
+            if (frame.Handle != IntPtr.Zero) frame.ReleaseHandle();
+            if (info.List != IntPtr.Zero) frame.AssignHandle(info.List);
+        }
+        base.OnDropDown(e);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (frame.Handle != IntPtr.Zero) frame.ReleaseHandle();
+        base.OnHandleDestroyed(e);
+    }
 
     public override Size GetPreferredSize(Size proposedSize)
     {
@@ -67,12 +122,19 @@ internal sealed class ThemedComboBox : ComboBox
         int rowHeight = Math.Max((int)Math.Ceiling(30 * DeviceDpi / 96f), Font.Height + (int)Math.Ceiling(10 * DeviceDpi / 96f));
         ItemHeight = rowHeight; // Updates both the native selection field and list rows.
         Height = PreferredHeight;
+        UpdatePopupSize(rowHeight);
+        Invalidate();
+    }
+
+    private void UpdatePopupSize(int rowHeight)
+    {
         var area = Screen.FromControl(this).WorkingArea;
         int rows = Math.Clamp(Items.Count, 1, MaxDropDownItems);
-        DropDownHeight = rowHeight * rows + 2;
+        int height = rowHeight * rows + 2;
+        if (DropDownHeight != height) DropDownHeight = height;
         // A voice or adapter can have a longer name than the space available in the form.
-        DropDownWidth = Math.Min(Math.Max(Width, ContentWidth()), Math.Max(1, area.Width - 20));
-        Invalidate();
+        int width = Math.Min(Math.Max(Width, ContentWidth()), Math.Max(1, area.Width - 20));
+        if (DropDownWidth != width) DropDownWidth = width;
     }
 
     // Keep trailing numbers and other distinguishing suffixes visible even on narrow screens.
@@ -129,8 +191,17 @@ internal sealed class ThemedComboBox : ComboBox
             try
             {
                 if (dc == IntPtr.Zero) return;
-                using var graphics = Graphics.FromHdc(dc);
-                PaintFace(graphics);
+                if (painting && ClientSize.Width > 0 && ClientSize.Height > 0)
+                {
+                    using var buffer = BufferedGraphicsManager.Current.Allocate(dc, ClientRectangle);
+                    PaintFace(buffer.Graphics);
+                    buffer.Render(dc);
+                }
+                else
+                {
+                    using var graphics = Graphics.FromHdc(dc);
+                    PaintFace(graphics);
+                }
             }
             finally { if (painting) EndPaint(Handle, ref data); }
             m.Result = IntPtr.Zero; return;
