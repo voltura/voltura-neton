@@ -122,13 +122,26 @@ internal static class SwitchRecoveryChecks
             var settings = Saved(wifi, wired);
             string saved = "";
             var controller = new InternetSwitch(service, settings, () => saved = System.Text.Json.JsonSerializer.Serialize(settings));
-            await Refused(controller.SetEnabledAsync(true, default), "ON");
+            await controller.SetEnabledAsync(true, default);
+            Require(service.Targets.SequenceEqual([wifi.Id]));
             var reloaded = AppSettings.Parse(saved);
             Require(reloaded.RestoreAdapterIds.SequenceEqual([wired.Id]));
             // The user subsequently disabled Wi-Fi themselves and plugged the dock back in.
             service.Rows = [Off(wifi), Off(wired), spare];
             await Switch(service, reloaded).SetEnabledAsync(true, default);
             Require(service.Targets.SequenceEqual([wired.Id]) && !service.Rows[0].Enabled && !service.Rows[2].Enabled);
+        });
+        await Case("a closed virtual switch is retired after restart without losing an unplugged dock", async () =>
+        {
+            var vm = wired with { Id = Guid.NewGuid(), IsVirtual = true };
+            var service = new Adapters(wifi, vm, wired, spare);
+            var settings = new AppSettings();
+            await Switch(service, settings).SetEnabledAsync(false, default);
+            settings = AppSettings.Parse(System.Text.Json.JsonSerializer.Serialize(settings));
+            service.Rows = [Off(wifi), spare];
+            await Switch(service, settings).SetEnabledAsync(true, default);
+            Require(service.Targets.SequenceEqual([wifi.Id]) && settings.RestoreAdapterIds.SequenceEqual([wired.Id]));
+            Require(settings.VirtualRestoreIds.Count == 0 && service.Rows[1].Disabled);
         });
         await Case("partial helper failure preserves the cause and pending retry", async () =>
         {
@@ -421,7 +434,7 @@ internal static class SwitchRecoveryChecks
                 await controller.SetEnabledAsync(false, default);
                 Require(service.Rows.All(a => !a.Enabled));
                 service.Rows = [.. Selected(present).Select(Off), replacement];
-                if ((initial & ~present) != 0)
+                if ((initial & present) == 0)
                     await Refused(controller.SetEnabledAsync(true, default), "ON");
                 else await controller.SetEnabledAsync(true, default);
                 Require(settings.RestoreAdapterIds.ToHashSet().SetEquals(Selected(initial & ~present).Select(a => a.Id)));

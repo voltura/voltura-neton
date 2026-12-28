@@ -4,6 +4,8 @@ Turn your PC's internet access on or off from the icon next to the clock.
 
 **[Website](https://neton.voltura.se/)** · **[Download for Windows](https://github.com/voltura/voltura-neton/releases/latest)**
 
+[Version 1.0.17](https://github.com/voltura/voltura-neton/releases/tag/v1.0.17) separates current adapter status from saved connections that are no longer present.
+
 [Version 1.0.16](https://github.com/voltura/voltura-neton/releases/tag/v1.0.16) fixes a scrollbar flash when expanding connection details.
 
 [Version 1.0.15](https://github.com/voltura/voltura-neton/releases/tag/v1.0.15) fixes high-DPI clipping, reduces redraws, and adds About NetOn to Settings.

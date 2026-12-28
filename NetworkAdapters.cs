@@ -9,6 +9,7 @@ internal sealed record Adapter(string Name, Guid Id, string Description, string 
     public bool Enabled => AdminStatus == 1;
     public bool Disabled => AdminStatus == 2;
     public bool Known => Enabled || Disabled;
+    internal bool IsVirtual { get; init; }
     internal bool IncompleteInventory { get; init; }
     public override string ToString() => Name;
 }
@@ -148,7 +149,7 @@ internal sealed class NetworkAdapters : IAdapterService
             var device = devices.FirstOrDefault(d => d.Adapter.Id == id);
             if (device == null)
             {
-                failure[id] = $"Adapter {id:D} is unavailable.";
+                failure[id] = "A network adapter is no longer available.";
                 continue;
             }
             try { change(device, enabled, token); }
@@ -177,8 +178,10 @@ internal sealed class NetworkAdapters : IAdapterService
             catch (Exception ex) when (IsProviderError(ex) || ex is IOException) { discoveryFailure = ex.Message; }
         }
         var messages = pending.Select(id => failure.GetValueOrDefault(id) ??
-            $"{devices.FirstOrDefault(d => d.Adapter.Id == id)?.Adapter.Name ?? id.ToString("D")} — state not confirmed.").ToList();
+            $"{devices.FirstOrDefault(d => d.Adapter.Id == id)?.Adapter.Name ?? "Network adapter"} — state not confirmed.").ToList();
         if (discoveryFailure != null) messages.Add(discoveryFailure);
-        throw new InvalidOperationException(string.Join(Environment.NewLine, messages.Distinct()));
+        throw new InvalidOperationException(pending.Length > 1
+            ? $"Windows could not confirm the change for {pending.Length} adapters."
+            : messages[0]);
     }
 }

@@ -7,6 +7,7 @@ internal sealed class AppSettings
 {
     public Guid? AdapterId { get; set; }
     public List<Guid> RestoreAdapterIds { get; set; } = [];
+    public List<Guid> VirtualRestoreIds { get; set; } = [];
     public bool OffRequested { get; set; }
     // Runtime only. A verified ON changes the device state even if the disk is
     // temporarily locked. A later successful preference save also resolves this.
@@ -77,6 +78,7 @@ internal sealed class AppSettings
     {
         if (RestoreAdapterIds is { Count: > 0 }) OffRequested = true;
         RestoreAdapterIds = (RestoreAdapterIds ?? []).Where(id => id != Guid.Empty).Distinct().ToList();
+        VirtualRestoreIds = VirtualRestoreIds.Intersect(RestoreAdapterIds).ToList();
         if (AdapterId == Guid.Empty) AdapterId = null;
         Theme = Theme?.Trim().ToUpperInvariant() switch { "LIGHT" => "Light", "DARK" => "Dark", _ => "System" };
         if (string.IsNullOrWhiteSpace(VoiceId)) VoiceId = null;
@@ -146,6 +148,7 @@ internal sealed class AppSettings
         if (settings.SnapshotId.HasValue && !fields.ContainsKey(nameof(RestoreAdapterIds)))
             settings.OffRequested = true;
         if (settings.OffRequested && settings.RestoreAdapterIds.Count == 0) settings.damagedList = true;
+        settings.VirtualRestoreIds = Read<List<Guid>?>(nameof(VirtualRestoreIds), null) ?? [];
         settings.Normalize();
         return settings;
     }
@@ -189,6 +192,7 @@ internal sealed class AppSettings
             mirror.SnapshotId == settings.SnapshotId)
         {
             settings.RestoreAdapterIds = mirror.RestoreAdapterIds;
+            settings.VirtualRestoreIds = mirror.VirtualRestoreIds;
             settings.OffRequested = mirror.OffRequested;
         }
         if (settings is null)

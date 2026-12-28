@@ -62,7 +62,7 @@ internal sealed class MainForm : Form
     private bool CanRestore => preferences.RestoreAdapterIds.Count > 0;
     private bool? AdapterState => !hasSnapshot || snapshot.Count == 0 || service.ChangePending || snapshot.Any(a => a.IncompleteInventory) ? null
         : snapshot.Any(a => a.Enabled) ? true
-        : snapshot.All(a => a.Disabled) && !preferences.RestoreAdapterIds.Except(snapshot.Select(a => a.Id)).Any() ? false : null;
+        : snapshot.All(a => a.Disabled) ? false : null;
     private bool? announcedState;
     private FormWindowState restoreState = FormWindowState.Normal;
     private string externalIp = "";
@@ -634,10 +634,12 @@ internal sealed class MainForm : Form
         copyIpButton.Enabled = !Changing && state == true && externalIp.Length > 0;
         copyIp.Enabled = !Changing && state == true && activeIpRead is null;
         bool retrySave = state == true && preferences.RecoveryClearPending;
-        bool restoring = state == true && CanRestore;
+        // A saved identity may belong to a closed VM or an unplugged dock.
+        // Offer recovery when the adapter is back, not while it is absent.
+        bool restoring = state == true && snapshot.Any(a => preferences.RestoreAdapterIds.Contains(a.Id));
         bool hasDisabledTarget = restoring && snapshot.Any(a => a.Disabled && preferences.RestoreAdapterIds.Contains(a.Id));
-        bool unavailable = restoring && preferences.RestoreAdapterIds.Except(snapshot.Where(a => a.Enabled).Select(a => a.Id)).Any();
-        turnOn.Enabled = !Changing && !busy && (state == false || CanRestore || retrySave);
+        bool unavailable = restoring && snapshot.Any(a => !a.Known && preferences.RestoreAdapterIds.Contains(a.Id));
+        turnOn.Enabled = !Changing && !busy && (state == false || restoring || (state is null && CanRestore) || retrySave);
         string action = retrySave ? "Retry save" : !restoring ? "Turn on" :
             hasDisabledTarget ? "Restore adapters" : unavailable ? "Retry restore" : "Finish restore";
         if (!Equals(turnOn.Tag, action))
@@ -701,8 +703,8 @@ internal sealed class MainForm : Form
             status.Text = enabled ? "Internet is on" : "Internet is off";
             stateDescription.Text = (!enabled ? "All detected network adapters are disabled." :
                 hasDisabledTarget ? "Some saved adapters are still off." :
-                unavailable ? "Some saved adapters are unavailable." :
-                restoring ? "All saved adapters are enabled." : "Network access is allowed.") + scheduled;
+                unavailable ? "Windows is checking an adapter." :
+                restoring ? "Available adapters are restored." : "Network access is allowed.") + scheduled;
             status.ForeColor = enabled ? AppTheme.Positive : AppTheme.Negative;
             tip = $"NetOn: Internet {(enabled ? "ON" : "OFF")}\nClick to turn internet {(enabled ? "OFF" : "ON")}";
             if (announcedState != enabled)

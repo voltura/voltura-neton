@@ -45,10 +45,12 @@ internal sealed class InternetSwitch(IAdapterService service, AppSettings prefer
             (enabled && !restoring && before.Any(a => !a.Known)))
             throw new InvalidOperationException("Windows could not identify the adapter state. Refresh and try again.");
 
-        // Never restart a connection that is already back on. Preserve unknown
-        // states for a retry, but attempt missing saved GUIDs via the adapter service.
-        var targets = restoring ? required.Except(before.Where(a => !a.Disabled).Select(a => a.Id)).ToList() : required;
-        if (!enabled) RememberBeforeOff(targets, token);
+        // Use the live list for normal recovery. If Windows lost the entire
+        // inventory, preserve the targeted fallback using saved identities.
+        var targets = restoring && before.Count > 0 && !before.Any(a => a.IncompleteInventory)
+            ? required.Intersect(before.Where(a => a.Disabled).Select(a => a.Id)).ToList()
+            : restoring ? required.Except(before.Where(a => !a.Disabled).Select(a => a.Id)).ToList() : required;
+        if (!enabled) RememberBeforeOff(targets, before, token);
 
         Exception? failure = null;
         var after = before;
@@ -76,12 +78,20 @@ internal sealed class InternetSwitch(IAdapterService service, AppSettings prefer
             // A batch can partly succeed even when Windows reports an error.
             // Keep only the outstanding IDs so a retry never undoes a later manual change.
             var pending = required.Except(after.Where(a => a.Enabled).Select(a => a.Id)).ToList();
+            bool restored = after.Any(a => a.Enabled && required.Contains(a.Id));
+            bool complete = after.Count > 0 && !after.Any(a => a.IncompleteInventory);
+            // Only retire vanished devices identified as virtual by Windows.
+            // Older records and unplugged physical devices remain recoverable.
+            if (complete && restored)
+                pending = pending.Except(preferences.VirtualRestoreIds.Except(after.Select(a => a.Id))).ToList();
             if (!preferences.RestoreAdapterIds.SequenceEqual(pending) || preferences.RecoverySavePending)
                 PersistRecovery(pending, keepRetry: true);
             if (after.Any(a => !a.Known && pending.Contains(a.Id)))
                 throw Incomplete("Windows has not reported the state of all previous connections. Refresh and try ON again.");
-            if (pending.Count != 0)
-                throw Incomplete("Windows has not confirmed that all connections were restored. Reconnect any missing adapters and try ON again.");
+            if (pending.Count != 0 && (!complete || after.Any(a => a.Disabled && pending.Contains(a.Id))))
+                throw Incomplete("Windows could not restore all adapters. Refresh and try ON again.");
+            if (!restored)
+                throw new InvalidOperationException("Reconnect a previously enabled adapter and try ON again.");
         }
         else if (after.Any(a => a.IncompleteInventory))
             throw Incomplete("Windows returned an incomplete adapter list and could not confirm OFF. Refresh or use ON to restore connections.");
@@ -89,7 +99,8 @@ internal sealed class InternetSwitch(IAdapterService service, AppSettings prefer
             throw Incomplete($"{newcomer.Name} became active during the switch. Internet is not OFF. Check your connections and try OFF again.");
         else if (after.Any(a => a.Enabled))
             throw Incomplete("Some adapters are still enabled. Internet is not OFF. Try OFF again or use ON to restore connections.");
-        else if (after.Any(a => !a.Disabled) || required.Except(after.Select(a => a.Id)).Any())
+        else if (after.Any(a => !a.Disabled) || !after.Any(a => required.Contains(a.Id)) ||
+            required.Except(after.Select(a => a.Id)).Except(preferences.VirtualRestoreIds).Any())
             throw Incomplete("Windows could not confirm that all adapters are disabled. Refresh or use ON to restore connections.");
         return after;
 
@@ -136,21 +147,25 @@ internal sealed class InternetSwitch(IAdapterService service, AppSettings prefer
             ex is InvalidOperationException { InnerException: { } inner } && Transient(inner);
     }
 
-    private void RememberBeforeOff(List<Guid> targets, CancellationToken token)
+    private void RememberBeforeOff(List<Guid> targets, List<Adapter> before, CancellationToken token)
     {
         var previous = preferences.RestoreAdapterIds;
         bool previousOff = preferences.OffRequested;
         var restore = previous.Union(targets).ToList();
-        if (!preferences.RecoverySavePending && restore.Count == previous.Count) return;
-        PersistRecovery(restore);
+        var oldVirtual = preferences.VirtualRestoreIds;
+        var virtualIds = oldVirtual.Except(targets).Union(before.Where(a => a.IsVirtual && targets.Contains(a.Id)).Select(a => a.Id)).ToList();
+        if (!preferences.RecoverySavePending && restore.Count == previous.Count && oldVirtual.SequenceEqual(virtualIds)) return;
+        PersistRecovery(restore, virtualIds: virtualIds);
         // No driver call has started yet, so a canceled write-ahead record can
         // safely be reverted. Once switching begins we must always keep it.
-        if (token.IsCancellationRequested) PersistRecovery(previous, previousOff);
+        if (token.IsCancellationRequested) PersistRecovery(previous, previousOff, virtualIds: oldVirtual);
     }
 
-    private void PersistRecovery(List<Guid> ids, bool? offRequested = null, bool keepRetry = false)
+    private void PersistRecovery(List<Guid> ids, bool? offRequested = null, bool keepRetry = false, List<Guid>? virtualIds = null)
     {
         var previousIds = preferences.RestoreAdapterIds;
+        var previousVirtual = preferences.VirtualRestoreIds;
+        preferences.VirtualRestoreIds = virtualIds ?? previousVirtual.Intersect(ids).ToList();
         bool previousOff = preferences.OffRequested;
         preferences.RestoreAdapterIds = ids;
         preferences.OffRequested = offRequested ?? ids.Count != 0;
@@ -162,6 +177,7 @@ internal sealed class InternetSwitch(IAdapterService service, AppSettings prefer
             if (keepRetry) preferences.RecoverySavePending = true;
             else
             {
+                preferences.VirtualRestoreIds = previousVirtual;
                 preferences.RestoreAdapterIds = previousIds;
                 preferences.OffRequested = previousOff;
             }

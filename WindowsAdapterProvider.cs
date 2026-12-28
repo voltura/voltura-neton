@@ -41,8 +41,9 @@ internal static class WindowsAdapterProvider
             {
                 var first = group.First();
                 if (first.Protected || first.Adapter.AdminStatus != 0) return first;
-                return group.FirstOrDefault(d => d.Legacy && (d.Adapter.Disabled ||
-                    d.Adapter is { Enabled: true, Status: "Connected" })) ?? first;
+                var fallback = group.FirstOrDefault(d => d.Legacy && (d.Adapter.Disabled ||
+                    d.Adapter is { Enabled: true, Status: "Connected" }));
+                return fallback is null ? first : fallback with { Adapter = fallback.Adapter with { IsVirtual = first.Adapter.IsVirtual } };
             })
             .OrderBy(d => d.Adapter.Name, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(d => d.Adapter.Id).ToList();
@@ -119,6 +120,7 @@ internal static class WindowsAdapterProvider
             : FromModern(Text("InterfaceGuid"), Text("Name"), Text("InterfaceDescription"),
                 Number("InterfaceAdminStatus"), Number("InterfaceOperationalStatus"), Number("State"),
                 Number("InterfaceType"), row["Hidden"] is true, row["IMFilter"] is true, row["EndPointInterface"] is true);
+        if (!legacy && adapter != null && row["Virtual"] is true) adapter = adapter with { IsVirtual = true };
         return adapter == null ? null : new Device(adapter, row.Path.RelativePath, legacy,
             !legacy && (row["AdminLocked"] is true || row["iSCSIInterface"] is true));
     }

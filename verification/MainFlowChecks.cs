@@ -11,6 +11,23 @@ internal static class MainFlowChecks
     {
         await DiscoveryAsync();
         await RecoverAsync();
+        var history = Settings();
+        history.RestoreAdapterIds = Enumerable.Range(0, 9).Select(_ => Guid.NewGuid()).ToList();
+        var live = new Adapters { Rows = [Wifi, Spare] };
+        live.Change = () =>
+        {
+            live.Rows[0] = live.Enabled ? Wifi : Wifi with { AdminStatus = 2 };
+            return Task.CompletedTask;
+        };
+        using var main = new MainForm(live, history, false);
+        _ = main.Handle;
+        await main.RefreshAsync();
+        await main.ChangeAsync(false);
+        Check(Find<SwitchGlyph>(main, "MainSwitch").State == false, "OFF with nine stale saved IDs shows Internet is off");
+        await main.ChangeAsync(true);
+        Check(Find<SwitchGlyph>(main, "MainSwitch").State == true && live.Ids.SequenceEqual([Wifi.Id]) &&
+            Find<Label>(main, "ErrorMessage").Text.Length == 0 && !Find<Button>(main, "TurnOn").Enabled,
+            "restoring Wi-Fi with nine missing IDs shows ON without errors or redundant retries");
         await RefreshRaceAsync();
         await ErrorsAsync();
         await LateCloseAsync();
@@ -117,12 +134,12 @@ internal static class MainFlowChecks
             && toggle.AccessibleName!.Contains("Restore") && internet.Enabled, "saved recovery stays available even when Windows hides every disabled adapter");
         service.Rows = [Spare];
         await form.RefreshAsync();
-        Check(toggle.State is null, "an unrelated disabled adapter cannot falsely confirm OFF for missing restore targets");
+        Check(toggle.State == false, "missing historical IDs do not override the complete disabled inventory");
         service.Rows.Add(Dock);
         await form.RefreshAsync();
-        Check(toggle.State == true && Find<Button>(form, "TurnOn") is { Enabled: true, Text: "Retry restore" } &&
-            Find<Label>(form, "NetworkSummary").Text.Contains("unavailable"),
-            "an enabled adapter does not hide recovery guidance for other pending connections");
+        Check(toggle.State == true && !Find<Button>(form, "TurnOn").Enabled &&
+            !Find<Label>(form, "NetworkSummary").Text.Contains("unavailable"),
+            "dormant recovery entries do not prompt a retry for an absent adapter");
         service.Rows = [];
         await form.RefreshAsync();
         internet.PerformClick();
