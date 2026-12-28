@@ -4,7 +4,7 @@ namespace Voltura.NetOn;
 
 internal sealed class ThemedCheckBox : CheckBox
 {
-    private const TextFormatFlags LabelFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+    private const TextFormatFlags LabelFlags = TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
     private bool hovered;
 
     public ThemedCheckBox()
@@ -17,8 +17,10 @@ internal sealed class ThemedCheckBox : CheckBox
 
     public override Size GetPreferredSize(Size proposedSize)
     {
-        Size text = TextRenderer.MeasureText(Text, Font, Size.Empty, LabelFlags);
-        return new Size(Scale(26) + text.Width + Padding.Horizontal + Scale(2),
+        int extra = Scale(26) + Padding.Horizontal + Scale(2);
+        int available = proposedSize.Width > extra ? proposedSize.Width - extra : int.MaxValue;
+        Size text = TextRenderer.MeasureText(Text, Font, new Size(available, int.MaxValue), LabelFlags);
+        return new Size(extra + text.Width,
             Math.Max(Scale(18), text.Height) + Padding.Vertical + Scale(2));
     }
 
@@ -40,19 +42,25 @@ internal sealed class ThemedCheckBox : CheckBox
         var box = new RectangleF(Padding.Left + scale, Padding.Top + (contentHeight - size) / 2, size, size);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var shape = AppTheme.Rounded(box, 3 * scale);
-        using var fill = new SolidBrush(!Enabled ? AppTheme.Disabled : Checked ? AppTheme.Green : AppTheme.Surface);
+        bool pressed = AppTheme.IsPressed(this);
+        Color face = !Enabled ? AppTheme.Disabled : Checked ? AppTheme.Selection : AppTheme.Surface;
+        if (pressed) face = Checked && !AppTheme.HighContrast ? ControlPaint.Dark(face, .25f) : AppTheme.Hover;
+        using var fill = new SolidBrush(face);
         e.Graphics.FillPath(fill, shape);
-        using var border = new Pen(hovered && Enabled ? AppTheme.Positive : Checked ? AppTheme.Green : AppTheme.Border, Math.Max(1, scale));
+        using var border = new Pen(!Enabled ? AppTheme.DisabledText : hovered ? AppTheme.Positive : Checked ? AppTheme.Selection : AppTheme.Muted, Math.Max(1, scale));
         e.Graphics.DrawPath(border, shape);
         if (Checked)
         {
-            using var tick = new Pen(Enabled ? Color.White : AppTheme.Muted, 1.7f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var tick = new Pen(Enabled ? AppTheme.SelectionText : AppTheme.DisabledText, 1.7f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             e.Graphics.DrawLines(tick, [new PointF(box.Left + box.Width * .22f, box.Top + box.Height * .51f), new PointF(box.Left + box.Width * .43f, box.Top + box.Height * .71f), new PointF(box.Left + box.Width * .79f, box.Top + box.Height * .29f)]);
         }
         int textLeft = Padding.Left + Scale(26);
-        var textBounds = new Rectangle(textLeft, Padding.Top, Math.Max(0, Width - textLeft - Padding.Right), contentHeight);
-        TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, Enabled ? ForeColor : AppTheme.Muted,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | LabelFlags);
-        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(textBounds, -1, -1), ForeColor, BackColor);
+        int available = Math.Max(1, Width - textLeft - Padding.Right);
+        int textHeight = TextRenderer.MeasureText(Text, Font, new Size(available, int.MaxValue), LabelFlags).Height;
+        var textBounds = new Rectangle(textLeft, Padding.Top + Math.Max(0, (contentHeight - textHeight) / 2), available, textHeight);
+        TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, Enabled ? ForeColor : AppTheme.DisabledText,
+            TextFormatFlags.Left | LabelFlags);
+        if (Focused && ShowFocusCues)
+            ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(textLeft - 2, Padding.Top, available + 2, contentHeight), ForeColor, BackColor);
     }
 }

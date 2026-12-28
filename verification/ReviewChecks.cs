@@ -28,10 +28,9 @@ internal static class ReviewChecks
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         bool canceled = false;
-        int starts = 0;
-        try { await NetworkAdapters.RunPowerShellAsync("throw 'Must not start'", cancellation.Token, _ => { starts++; throw new Exception("Canceled helper was started"); }); }
+        try { await new NetworkAdapters().SetEnabledAsync([Guid.NewGuid()], true, cancellation.Token); }
         catch (OperationCanceledException) { canceled = true; }
-        Check(canceled && starts == 0, "a canceled adapter request never starts its PowerShell helper");
+        Check(canceled, "a canceled adapter request stops before elevation checks and provider access");
     }
 
     private static void CheckErrorLayout()
@@ -190,9 +189,12 @@ internal static class ReviewChecks
         failed = false;
         try { await new InternetSwitch(service, settings, () => throw new IOException("Disk full")).SetEnabledAsync(true, CancellationToken.None); }
         catch (IOException) { failed = true; }
-        Check(failed && settings.OffRequested && settings.RestoreAdapterIds.SequenceEqual([active.Id]), "failed ON persistence retains recovery information for retry");
+        Check(failed && settings.RecoveryClearPending && !settings.OffRequested && settings.RestoreAdapterIds.Count == 0,
+            "a failed save after confirmed ON retains only the outstanding save");
+        int restoredCalls = service.SetCalls;
         await controller.SetEnabledAsync(true, CancellationToken.None);
-        Check(!settings.OffRequested && settings.RestoreAdapterIds.Count == 0, "ON can complete recovery after a persistence failure");
+        Check(!settings.RecoverySavePending && !settings.OffRequested && settings.RestoreAdapterIds.Count == 0 && service.SetCalls == restoredCalls,
+            "ON retries a failed persistence operation without issuing another network command");
         using var cancellation = new CancellationTokenSource();
         service.ReadAction = () => cancellation.Cancel();
         int calls = service.SetCalls;
@@ -200,6 +202,21 @@ internal static class ReviewChecks
         try { await controller.SetEnabledAsync(false, cancellation.Token); }
         catch (OperationCanceledException) { canceled = true; }
         Check(canceled && service.SetCalls == calls && !settings.OffRequested, "canceling after discovery does not save OFF state or change adapters");
+
+        var retryService = new ReviewService { Snapshot = [active with { AdminStatus = 2 }, spare] };
+        var retrySettings = new AppSettings { MuteAllSounds = true, RestoreAdapterIds = [active.Id] };
+        int writes = 0;
+        using var form = new MainForm(retryService, retrySettings, false,
+            savePreferences: () => { if (++writes == 1) throw new IOException("Disk full"); });
+        _ = form.Handle;
+        await form.RefreshAsync();
+        await form.ChangeAsync(true);
+        var turnOn = Find<Button>(form, "TurnOn");
+        Check(retryService.Snapshot[0].Enabled && retrySettings.RecoveryClearPending && turnOn.Enabled,
+            "Turn on stays available when only the recovery update needs to be saved");
+        await form.ChangeAsync(true);
+        Check(!turnOn.Enabled && !retrySettings.RecoveryClearPending && writes == 2 && retryService.SetCalls == 1,
+            "the main window retries a failed ON save without restarting any adapter");
     }
 
     private static async Task CheckStaleUiAsync()

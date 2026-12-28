@@ -2,7 +2,7 @@
 
 param(
     [Parameter(Mandatory)] [string]$Path,
-    [Parameter(Mandatory)] [string]$CertificateThumbprint,
+    [Parameter(Mandatory)] [ValidatePattern('\A[A-Fa-f0-9]{40}\z')] [string]$CertificateThumbprint,
     [switch]$AllowSelfSigned
 )
 
@@ -58,6 +58,7 @@ if (!$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -i
 if (!$signature.TimeStamperCertificate) { throw 'The executable needs an Authenticode timestamp.' }
 $result = [VolturaSignatureVerifier]::Verify($file)
 $selfSigned = $signature.SignerCertificate.Subject -ceq $signature.SignerCertificate.Issuer
+if ($selfSigned -and !$AllowSelfSigned) { throw 'The signing policy does not allow self-signed certificates.' }
 # Only the expected untrusted-root result is acceptable for an explicitly selected self-signed key.
 # Digest, signature, timestamp, and other certificate errors still fail verification.
 if ($result -ne 0 -and !($AllowSelfSigned -and $selfSigned -and $result -eq 0x800B0109L)) {

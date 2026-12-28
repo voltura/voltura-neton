@@ -6,11 +6,15 @@ param(
     [switch]$VerifyOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($ValidateOnly -and $VerifyOnly) { throw 'Choose either ValidateOnly or VerifyOnly.' }
 $config = Get-Content -LiteralPath $SigningConfig -Raw | ConvertFrom-Json
 $CertificateThumbprint = [string]$config.certificateThumbprint
-if ($CertificateThumbprint -notmatch '^[A-Fa-f0-9]{40}$') { throw 'Signing configuration requires an exact certificate thumbprint.' }
+if ($config.certificateThumbprint -isnot [string] -or $CertificateThumbprint -cnotmatch '\A[A-Fa-f0-9]{40}\z') { throw 'Signing configuration requires an exact certificate thumbprint.' }
 $TimestampUrl = [uri]$config.timestampUrl
-$AllowSelfSigned = $config.allowSelfSigned -eq $true
+if ($null -ne $config.allowSelfSigned -and $config.allowSelfSigned -isnot [bool]) {
+    throw 'allowSelfSigned must be a JSON boolean.'
+}
+$AllowSelfSigned = $true -eq $config.allowSelfSigned
 if ($VerifyOnly) {
     & (Join-Path $PSScriptRoot 'verify-installer-signature.ps1') -Path $Path -CertificateThumbprint $CertificateThumbprint -AllowSelfSigned:$AllowSelfSigned
     return
@@ -23,7 +27,7 @@ $codeSigning = @($certificate.EnhancedKeyUsageList | Where-Object { $_.ObjectId 
 if (!$certificate.HasPrivateKey -or !$codeSigning -or $certificate.NotBefore -gt (Get-Date) -or $certificate.NotAfter -le (Get-Date)) {
     throw 'The selected CurrentUser certificate needs an accessible private key, Code Signing usage, and valid dates.'
 }
-$compiler = Get-Command signtool.exe -ErrorAction SilentlyContinue
+$compiler = Get-Command signtool.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $signTool = if ($compiler) { $compiler.Source }
 if (!$signTool) {
     $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -39,6 +43,10 @@ if (!$signTool) {
     }
 }
 if (!$signTool) { throw 'Install the Windows SDK signing tools, or put signtool.exe on PATH.' }
+$toolSignature = Get-AuthenticodeSignature -LiteralPath $signTool
+if ($toolSignature.Status -ne 'Valid' -or $toolSignature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+    throw 'SignTool needs a valid Microsoft Windows SDK signature.'
+}
 if ($ValidateOnly) {
     Write-Host "Signing configuration found for $($certificate.Subject). No file was signed."
     return

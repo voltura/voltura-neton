@@ -34,7 +34,7 @@ internal static class StatusIcons
         using var graphics = Graphics.FromImage(bitmap);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color background = enabled switch { true => Color.FromArgb(settings.OnBackground), false => Color.FromArgb(settings.OffBackground), null => Color.DimGray };
-        Color foreground = Color.FromArgb(enabled == false ? settings.OffForeground : settings.OnForeground);
+        Color foreground = enabled switch { true => Color.FromArgb(settings.OnForeground), false => Color.FromArgb(settings.OffForeground), null => Color.White };
         graphics.Clear(Color.Transparent);
         graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
         var body = new RectangleF(size * .025f, size * .235f, size * .95f, size * .53f);
@@ -50,6 +50,12 @@ internal static class StatusIcons
         Color thumbShade = Color.FromArgb((int)(foreground.R * .87), (int)(foreground.G * .87), (int)(foreground.B * .79));
         using var thumbFill = new LinearGradientBrush(thumb, thumbLight, thumbShade, LinearGradientMode.ForwardDiagonal);
         graphics.FillEllipse(thumbFill, thumb);
+        if (foreground.ToArgb() == background.ToArgb())
+        {
+            // Preserve the selected colors, but keep the switch position legible at tray sizes.
+            using var outline = new Pen(foreground.GetBrightness() < .5f ? Color.White : Color.Black, Math.Max(1, size * .028f));
+            graphics.DrawEllipse(outline, thumb);
+        }
         if (size >= 32)
         {
             using var power = new Pen(Color.FromArgb(142, 136, 108), Math.Max(1, size * .023f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };

@@ -7,10 +7,23 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Contains("--dpi-unaware")) SetThreadDpiAwarenessContext((IntPtr)(-1));
-        Application.SetHighDpiMode(args.Contains("--dpi-unaware") ? HighDpiMode.DpiUnaware : HighDpiMode.PerMonitorV2);
+        bool unscaled = args.Contains("--dpi-unaware");
+        args = args.Where(a => a != "--dpi-unaware").ToArray();
+        if (unscaled) SetThreadDpiAwarenessContext((IntPtr)(-1));
+        Application.SetHighDpiMode(unscaled ? HighDpiMode.DpiUnaware : HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        using (var probe = new Form())
+        {
+            _ = probe.Handle;
+            Console.WriteLine($"Verification DPI={probe.DeviceDpi}");
+            if (unscaled && probe.DeviceDpi != 96) throw new InvalidOperationException("Expected unscaled 96 DPI.");
+        }
+        if (args.Contains("--inventory"))
+        {
+            AdapterChecks.CheckLive();
+            return 0;
+        }
         if (args.Contains("--check-audio-output"))
         {
             using var output = new NAudio.Wave.WaveOut { BufferMilliseconds = 50, NumberOfBuffers = 3 };
@@ -47,7 +60,23 @@ internal static class Program
         start.Tick += async (_, _) =>
         {
             start.Stop();
-            try { if (renderUi) await RenderUiAsync(args[1]); else { await CheckPowerShellAsync(); CheckSchedules(); await CheckFormAsync(); await ReviewChecks.RunAsync(); await AdditionalChecks.RunAsync(); } }
+            try
+            {
+                if (renderUi) await RenderUiAsync(args[1]);
+                else
+                {
+                    await AdapterChecks.RunAsync();
+                    await SwitchRecoveryChecks.RunAsync();
+                    StartupRecoveryChecks.Run();
+                    CheckSchedules();
+                    await CheckFormAsync();
+                    await ReviewChecks.RunAsync();
+                    await AdditionalChecks.RunAsync();
+                    await MainFlowChecks.RunAsync();
+                    ControlRegressionChecks.Run();
+                    AudioRegressionChecks.Run();
+                }
+            }
             catch (Exception ex) { failures++; Console.WriteLine("FAIL: " + ex); }
             finally { context.ExitThread(); }
         };
@@ -66,7 +95,7 @@ internal static class Program
     private static void CheckLiveAdapters()
     {
         var found = NetworkAdapters.Read();
-        Require(found.Count > 0 && found.All(a => a.Id != Guid.Empty && a.Name.Length > 0), "native discovery returns identified hardware adapters");
+        Require(found.Count > 0 && found.All(a => a.Id != Guid.Empty && a.Name.Length > 0), "Windows discovery returns adapters with a name and a valid identifier");
         foreach (var adapter in found) Console.WriteLine($"  {adapter.Name}: {adapter.Status}, enabled={adapter.Enabled}, {adapter.Id:D}");
         Require(found.Select(a => a.Id).Distinct().Count() == found.Count, "no duplicate filter interfaces in adapter list");
     }
@@ -470,7 +499,9 @@ internal static class Program
             var notice = settings.Controls.Find("SettingsSavedNotice", true).Single();
             var done = settings.Controls.Find("SettingsDone", true).Single();
             var footer = notice.Parent!;
-            Require(notice.Height >= notice.GetPreferredSize(new Size(notice.Width, 0)).Height && notice.Bottom <= done.Top && footer.ClientRectangle.Contains(done.Bounds), $"settings notice and Done fit without overlap at {settings.DeviceDpi} DPI, height {settings.ClientSize.Height}");
+            Require(notice.Height >= notice.GetPreferredSize(new Size(notice.Width, 0)).Height &&
+                !notice.Bounds.IntersectsWith(done.Bounds) && footer.ClientRectangle.Contains(notice.Bounds) &&
+                footer.ClientRectangle.Contains(done.Bounds), $"settings notice and Done fit without overlap at {settings.DeviceDpi} DPI, height {settings.ClientSize.Height}");
             settings.ClientSize = original;
             Prepare(settings);
         }
@@ -524,27 +555,6 @@ internal static class Program
         schedule.Set(false, TimeSpan.FromHours(24));
         clock.Advance(TimeSpan.FromHours(26));
         Require(schedule.TakeDue() == false, "schedule handles sleep past the deadline");
-    }
-
-    private static async Task CheckPowerShellAsync()
-    {
-        var id = Guid.NewGuid();
-        string stub = $"function Get-NetAdapter {{ [CmdletBinding()]param([switch]$IncludeHidden); Write-Progress -Activity 'Loading' -Status 'Modules'; [pscustomobject]@{{InterfaceGuid='{id:D}'}} }}; " +
-            "function Enable-NetAdapter { [CmdletBinding()]param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Confirm); process { Write-Progress -Activity 'Enabling' -Status 'Complete' } }; ";
-        var success = await NetworkAdapters.RunPowerShellAsync(stub + NetworkAdapters.BuildCommand([id], true), CancellationToken.None);
-        Require(success.ExitCode == 0 && string.IsNullOrWhiteSpace(success.Error), "real PowerShell runner suppresses progress without changing any adapter");
-        string failStub = stub.Replace("Write-Progress -Activity 'Enabling' -Status 'Complete'", "throw 'Adapter access denied'");
-        var failure = await NetworkAdapters.RunPowerShellAsync(failStub + NetworkAdapters.BuildCommand([id], true), CancellationToken.None);
-        Require(failure.ExitCode != 0 && failure.Error.Contains("Adapter access denied") && !failure.Error.Contains("CLIXML"), "real PowerShell failures return plain actionable text");
-        var enabled = new Adapter("Test", id, "Test", "Connected", 1);
-        await NetworkAdapters.ConfirmChangeAsync([id], true, failure, () => [enabled], CancellationToken.None);
-        Require(true, "confirmed adapter state takes precedence over a helper error");
-        bool rejected = false;
-        try { await NetworkAdapters.ConfirmChangeAsync([id], true, failure, () => [enabled with { AdminStatus = 2 }], CancellationToken.None); }
-        catch (InvalidOperationException ex) { rejected = ex.Message.Contains("Adapter access denied"); }
-        Require(rejected, "failed adapter state still reports a genuine helper error");
-        const string progress = "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\"><TN><T>System.Management.Automation.PSCustomObject</T></TN></Obj></Objs>";
-        Require(!NetworkAdapters.FailureMessage(progress).Contains("<"), "serialized progress cannot leak into the UI");
     }
 
     private sealed class FakeService : IAdapterService

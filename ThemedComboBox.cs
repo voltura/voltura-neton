@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace Voltura.NetOn;
@@ -6,8 +7,23 @@ namespace Voltura.NetOn;
 // Keep the native dropdown, keyboard input and accessibility; paint only its closed face.
 internal sealed class ThemedComboBox : ComboBox
 {
+    private const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool SizeToContents { get; set; }
+
+    private string emptyText = "No adapters found";
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal string EmptyText
+    {
+        get => emptyText;
+        set
+        {
+            bool changed = value != emptyText;
+            emptyText = value;
+            if (SizeToContents) AccessibleDescription = Items.Count == 0 ? emptyText : null;
+            if (changed && Items.Count == 0) { Parent?.PerformLayout(); Invalidate(); }
+        }
+    }
 
     public ThemedComboBox()
     {
@@ -31,15 +47,16 @@ internal sealed class ThemedComboBox : ComboBox
         if (SizeToContents)
         {
             width = ContentWidth();
-            int available = proposedSize.Width > 0 && proposedSize.Width < int.MaxValue ? proposedSize.Width : Parent?.ClientSize.Width ?? width;
-            width = Math.Min(width, Math.Max(1, available));
+            int available = proposedSize.Width is > 0 and < int.MaxValue ? proposedSize.Width : Parent?.ClientSize.Width ?? width;
+            if (available > 0) width = Math.Min(width, available);
         }
         return new Size(width, Math.Max(preferred.Height, Height));
     }
 
     private int ContentWidth()
     {
-        int text = Items.Cast<object>().Select(item => TextRenderer.MeasureText(GetItemText(item), Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width).DefaultIfEmpty(0).Max();
+        int text = Items.Cast<object>().Select(item => GetItemText(item)).DefaultIfEmpty(EmptyText)
+            .Max(label => TextRenderer.MeasureText(label, Font, Size.Empty, TextFlags).Width);
         return Math.Max((int)Math.Ceiling(160 * DeviceDpi / 96f), text + (int)Math.Ceiling(46 * DeviceDpi / 96f));
     }
 
@@ -47,23 +64,46 @@ internal sealed class ThemedComboBox : ComboBox
     {
         if (!IsHandleCreated) return;
         // ItemHeight is in physical pixels; the font is already scaled by WinForms.
-        int rowHeight = Math.Max((int)Math.Ceiling(32 * DeviceDpi / 96f), Font.Height + (int)Math.Ceiling(12 * DeviceDpi / 96f));
+        int rowHeight = Math.Max((int)Math.Ceiling(30 * DeviceDpi / 96f), Font.Height + (int)Math.Ceiling(10 * DeviceDpi / 96f));
         ItemHeight = rowHeight; // Updates both the native selection field and list rows.
         Height = PreferredHeight;
-        DropDownHeight = rowHeight * MaxDropDownItems + 2;
-        if (SizeToContents) DropDownWidth = Math.Min(ContentWidth(), Screen.FromControl(this).WorkingArea.Width - 20);
+        var area = Screen.FromControl(this).WorkingArea;
+        int rows = Math.Clamp(Items.Count, 1, MaxDropDownItems);
+        DropDownHeight = rowHeight * rows + 2;
+        // A voice or adapter can have a longer name than the space available in the form.
+        DropDownWidth = Math.Min(Math.Max(Width, ContentWidth()), Math.Max(1, area.Width - 20));
         Invalidate();
+    }
+
+    // Keep trailing numbers and other distinguishing suffixes visible even on narrow screens.
+    // The full label remains available through the native control and accessibility APIs.
+    internal string FitLabel(string text, int width)
+    {
+        bool Fits(string value) => TextRenderer.MeasureText(value, Font, Size.Empty, TextFlags).Width <= width;
+        if (Fits(text)) return text;
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        int low = 0, high = starts.Length;
+        string best = "…";
+        while (low < high)
+        {
+            int count = (low + high + 1) / 2;
+            int end = (count + 1) / 2;
+            string candidate = text[..starts[count - end]] + "…" + text[starts[^end]..];
+            if (Fits(candidate)) { low = count; best = candidate; }
+            else high = count - 1;
+        }
+        return best;
     }
 
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         bool selected = (e.State & DrawItemState.Selected) != 0;
-        using var fill = new SolidBrush(selected ? AppTheme.Green : AppTheme.Surface);
+        using var fill = new SolidBrush(selected ? AppTheme.Selection : AppTheme.Surface);
         e.Graphics.FillRectangle(fill, e.Bounds);
         string text = e.Index >= 0 && e.Index < Items.Count ? GetItemText(Items[e.Index]) ?? "" : Text;
         var bounds = Rectangle.Inflate(e.Bounds, -(int)Math.Ceiling(10 * DeviceDpi / 96f), 0);
-        TextRenderer.DrawText(e.Graphics, text, Font, bounds, selected ? Color.White : AppTheme.Ink,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        TextRenderer.DrawText(e.Graphics, FitLabel(text, bounds.Width), Font, bounds, selected ? AppTheme.SelectionText : AppTheme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFlags);
         if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
         base.OnDrawItem(e);
     }
@@ -86,7 +126,12 @@ internal sealed class ThemedComboBox : ComboBox
             bool painting = m.Msg == 0x0f;
             PaintData data = default;
             IntPtr dc = painting ? BeginPaint(Handle, out data) : m.WParam;
-            try { using var graphics = Graphics.FromHdc(dc); PaintFace(graphics); }
+            try
+            {
+                if (dc == IntPtr.Zero) return;
+                using var graphics = Graphics.FromHdc(dc);
+                PaintFace(graphics);
+            }
             finally { if (painting) EndPaint(Handle, ref data); }
             m.Result = IntPtr.Zero; return;
         }
@@ -96,18 +141,25 @@ internal sealed class ThemedComboBox : ComboBox
 
     internal void PaintFace(Graphics graphics)
     {
+        using var paper = new SolidBrush(Parent?.BackColor ?? AppTheme.Paper);
+        graphics.FillRectangle(paper, ClientRectangle);
         using var background = new SolidBrush(AppTheme.Surface);
-        graphics.FillRectangle(background, ClientRectangle);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         float scale = DeviceDpi / 96f;
-        using var border = new Pen(Focused ? AppTheme.Positive : AppTheme.Border, Math.Max(1, scale));
-        graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
-        Color ink = Enabled ? AppTheme.Ink : AppTheme.Muted;
+        float thickness = Math.Max(1, scale * (Focused ? 1.5f : 1f));
+        using var border = new Pen(Focused ? AppTheme.Positive : AppTheme.Border, thickness);
+        using var face = AppTheme.Rounded(new RectangleF(thickness / 2, thickness / 2, Width - thickness - 1, Height - thickness - 1), 5 * scale);
+        graphics.FillPath(background, face);
+        graphics.DrawPath(border, face);
+        Color ink = Enabled ? AppTheme.Ink : AppTheme.DisabledText;
         int right = Width - (int)(28 * scale);
-        string text = SelectedItem is null ? "Choose a connection" : GetItemText(SelectedItem) ?? "";
-        TextRenderer.DrawText(graphics, text, Font, new Rectangle((int)(10 * scale), 0, Math.Max(1, right - (int)(14 * scale)), Height), ink, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-        float x = Width - 14 * scale, y = Height / 2f, span = 4 * scale;
-        using var chevron = new Pen(ink, Math.Max(1, scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        string text = SelectedItem is null ? (Items.Count == 0 ? EmptyText : "Select an item") : GetItemText(SelectedItem) ?? "";
+        var bounds = new Rectangle((int)(10 * scale), 0, Math.Max(1, right - (int)(14 * scale)), Height);
+        TextRenderer.DrawText(graphics, FitLabel(text, bounds.Width), Font, bounds, ink, TextFormatFlags.VerticalCenter | TextFlags);
+        if (Focused && ShowFocusCues && AppTheme.HighContrast)
+            ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(ClientRectangle, -4, -4), ink, AppTheme.Surface);
+        float x = Width - 17 * scale, y = Height / 2f, span = 5 * scale;
+        using var chevron = new Pen(ink, Math.Max(1, 1.35f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         graphics.DrawLines(chevron, [new PointF(x - span, y - span / 2), new PointF(x, y + span / 2), new PointF(x + span, y - span / 2)]);
     }
 }

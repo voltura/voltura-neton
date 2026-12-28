@@ -1,4 +1,6 @@
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Windows.Forms.Automation;
 namespace Voltura.NetOn;
 
 internal sealed class MainForm : Form
@@ -11,30 +13,37 @@ internal sealed class MainForm : Form
     private readonly CancellationTokenSource lifetime = new();
     private readonly Speech speech;
     private readonly Font menuFont = new("Segoe UI", 10);
+    private readonly Panel body = new() { Name = "MainScroll", Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
     private readonly ThemedComboBox adapters = new() { Name = "AdapterSelector", SizeToContents = true, DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.None, Anchor = AnchorStyles.Left | AnchorStyles.Top, AccessibleName = "Network adapter" };
     private readonly TableLayoutPanel connectionDetails = new() { Name = "ConnectionDetails", AutoSize = true, Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
-    private readonly ModernButton detailsToggle = new() { Name = "DetailsToggle", Text = "Show connection details", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Quiet = true, Size = new Size(230, 36), MinimumSize = Size.Empty, Margin = new Padding(0, 6, 0, 6) };
+    private readonly ModernButton detailsToggle = new() { Name = "DetailsToggle", Text = "Show connection details", Symbol = ButtonSymbol.Expand, Quiet = true, Dock = DockStyle.Fill, Size = new Size(230, 44), MinimumSize = Size.Empty, Margin = new Padding(0, 9, 0, 0) };
+    private readonly InsetRow statusRow = new() { Name = "StatusPanel", ColumnCount = 3, Padding = new Padding(14, 6, 16, 6) };
+    private readonly Panel statusDivider = new() { Dock = DockStyle.Fill, Size = new Size(1, 1), Margin = new Padding(10, 14, 16, 14) };
+    private readonly TableLayoutPanel statusText = new() { AutoSize = true, ColumnCount = 1, RowCount = 2, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty };
+    private int collapsedHeight, expandedHeight;
     private readonly Func<CancellationToken, Task<string>> externalIpLookup;
     private readonly Action<string> copyExternalIp;
     private readonly Func<bool> adapterListOpen;
     private readonly Action persistPreferences;
-    private readonly Label status = new() { AutoSize = true, Text = "Checking…", Font = new Font("Segoe UI", 23, FontStyle.Regular), Margin = new Padding(0, 17, 0, 0) };
-    private readonly SwitchGlyph stateGlyph = new() { Name = "MainSwitch", Margin = new Padding(0, 0, 4, 0), Size = new Size(90, 75) };
-    private readonly Label stateDescription = new() { AutoSize = true, MaximumSize = new Size(420, 0), Font = new Font("Segoe UI", 10), ForeColor = AppTheme.Muted, Margin = new Padding(0, 1, 0, 6) };
-    private readonly Label detail = new() { Name = "AdapterDetails", AutoSize = true, MaximumSize = new Size(420, 0), Font = new Font("Segoe UI", 9), ForeColor = AppTheme.Muted, Margin = new Padding(0, 10, 0, 7) };
-    private readonly Label error = new() { Name = "ErrorMessage", AutoSize = true, MaximumSize = new Size(420, 0), ForeColor = AppTheme.Red, Font = new Font("Segoe UI", 9) };
-    private readonly ModernButton turnOn = new() { Name = "TurnOn", Text = "Turn on", Accent = AppTheme.Green };
-    private readonly ModernButton turnOff = new() { Name = "TurnOff", Text = "Turn off", Accent = AppTheme.Red };
-    private readonly ModernButton refresh = new() { Text = "Refresh", Quiet = true };
-    private readonly Label externalIpLabel = new() { Name = "ExternalIp", AutoSize = true, Font = new Font("Segoe UI", 9), Margin = new Padding(0, 7, 6, 0) };
-    private readonly CopyButton copyIpButton = new() { Name = "CopyExternalIp", Margin = Padding.Empty, Enabled = false };
+    private readonly Func<IReadOnlyList<Speech.VoiceChoice>> listVoices;
+    private readonly TimeProvider clock;
+    private readonly Label status = new() { Name = "NetworkStatus", LiveSetting = AutomationLiveSetting.Polite, AutoSize = true, Text = "Checking…", Font = new Font("Segoe UI", 19, FontStyle.Bold), Margin = Padding.Empty };
+    private readonly SwitchGlyph stateGlyph = new() { Name = "MainSwitch", Anchor = AnchorStyles.None, Margin = Padding.Empty, Size = new Size(98, 91) };
+    private readonly Label stateDescription = new() { Name = "NetworkSummary", UseMnemonic = false, AutoSize = true, Font = new Font("Segoe UI", 10.5f), Margin = new Padding(0, 2, 0, 0) };
+    private readonly Label detail = new() { Name = "AdapterDetails", UseMnemonic = false, AutoSize = true, MaximumSize = new Size(420, 0), Font = new Font("Segoe UI", 9), ForeColor = AppTheme.Muted, Margin = new Padding(0, 10, 0, 7) };
+    private readonly Label error = new() { Name = "ErrorMessage", LiveSetting = AutomationLiveSetting.Assertive, UseMnemonic = false, AutoSize = true, MaximumSize = new Size(420, 0), ForeColor = AppTheme.Red, Font = new Font("Segoe UI", 9) };
+    private readonly ModernButton turnOn = new() { Name = "TurnOn", Text = "Turn on", Accent = AppTheme.Green, Font = new Font("Segoe UI", 11.5f, FontStyle.Bold), Height = 50 };
+    private readonly ModernButton turnOff = new() { Name = "TurnOff", Text = "Turn off", Accent = AppTheme.Red, Font = new Font("Segoe UI", 11.5f, FontStyle.Bold), Height = 50 };
+    private readonly ModernButton refresh = new() { Name = "Refresh", Text = "Refresh", Quiet = true, Symbol = ButtonSymbol.Refresh };
+    private readonly Label externalIpLabel = new() { Name = "ExternalIp", AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left, Font = new Font("Segoe UI Semibold", 10), Margin = new Padding(0, 0, 6, 0) };
+    private readonly CopyButton copyIpButton = new() { Name = "CopyExternalIp", Anchor = AnchorStyles.Right, Margin = Padding.Empty, Enabled = false };
     private readonly ToolTip hints = new();
     private SettingsForm? settingsWindow;
     private bool detailsExpanded;
-    private bool discoveryError;
-    private int ipGeneration;
-    private bool readingIp;
-    private DateTimeOffset nextIpRead;
+    private const string IpUnavailable = "External IP is unavailable.";
+    private string? discoveryError, changeError, preferenceError, startupError, copyError;
+    private CancellationTokenSource? activeRead, activeIpRead;
+    private long? lastIpAttempt;
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem trayToggle = new("Internet");
     private Bitmap? menuSwitchImage;
@@ -44,27 +53,36 @@ internal sealed class MainForm : Form
     private readonly ToolStripMenuItem scheduleSummary = new("No scheduled change") { Enabled = false };
     private readonly ToolStripMenuItem cancelSchedule = new("Cancel scheduled change") { Enabled = false };
     private readonly ToolStripMenuItem copyIp = new("Copy external IP");
+    private readonly ToolStripMenuItem trayRefresh = new("Refresh status");
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
     private readonly Icon onIcon, offIcon, unknownIcon;
     private Icon? customOn, customOff;
-    private bool refreshing, changing, exiting, rebinding, showRequested, hasSnapshot;
-    private int operationVersion;
+    private bool exiting, rebinding, showRequested, hasSnapshot, explicitRefresh, resourcesDisposed;
+    private bool? pendingChange;
+    private bool Changing => pendingChange.HasValue;
+    private bool CanRestore => preferences.RestoreAdapterIds.Count > 0;
+    private bool? AdapterState => !hasSnapshot || snapshot.Count == 0 || service.ChangePending || snapshot.Any(a => a.IncompleteInventory) ? null
+        : snapshot.Any(a => a.Enabled) ? true
+        : snapshot.All(a => a.Disabled) && !preferences.RestoreAdapterIds.Except(snapshot.Select(a => a.Id)).Any() ? false : null;
     private bool? announcedState;
     private FormWindowState restoreState = FormWindowState.Normal;
     private string externalIp = "";
     private Adapter? Selected => adapters.SelectedItem is Adapter item ? snapshot.FirstOrDefault(a => a.Id == item.Id) : null;
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
-    public MainForm(IAdapterService? service = null, AppSettings? settings = null, bool desktopFeatures = true, Func<CancellationToken, Task<string>>? externalIpLookup = null, Action<string>? copyExternalIp = null, Func<bool>? adapterListOpen = null, Action? savePreferences = null, TimeProvider? timeProvider = null)
+    public MainForm(IAdapterService? service = null, AppSettings? settings = null, bool desktopFeatures = true, Func<CancellationToken, Task<string>>? externalIpLookup = null, Action<string>? copyExternalIp = null, Func<bool>? adapterListOpen = null, Action? savePreferences = null, TimeProvider? timeProvider = null, Func<IReadOnlyList<Speech.VoiceChoice>>? listVoices = null)
     {
         this.service = service ?? new NetworkAdapters();
-        schedule = new NetworkSchedule(timeProvider);
+        clock = timeProvider ?? TimeProvider.System;
+        schedule = new NetworkSchedule(clock);
+        this.listVoices = listVoices ?? (() => desktopFeatures ? Speech.ListVoices() : []);
         this.externalIpLookup = externalIpLookup ?? LookupExternalIpAsync;
         this.copyExternalIp = copyExternalIp ?? Clipboard.SetText;
         this.adapterListOpen = adapterListOpen ?? (() => adapters.DroppedDown);
         preferences = settings ?? AppSettings.Load();
         persistPreferences = savePreferences ?? (() => { if (desktopFeatures) preferences.Save(); });
         preferences.Normalize();
+        stateGlyph.Preferences = preferences;
         AppTheme.Set(preferences.Theme);
         speech = new Speech(() => preferences.VoiceId);
         this.desktopFeatures = desktopFeatures;
@@ -77,43 +95,50 @@ internal sealed class MainForm : Form
         Font = new Font("Segoe UI", 10);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(560, 590);
-        MinimumSize = new Size(560, 610);
+        ClientSize = new Size(552, 488);
+        MinimumSize = new Size(504, 454);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = AppTheme.Paper;
         ForeColor = AppTheme.Ink;
         adapters.FlatStyle = FlatStyle.Flat;
         adapters.BackColor = AppTheme.Surface;
         adapters.ForeColor = AppTheme.Ink;
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26), ColumnCount = 1, RowCount = 3 };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22, 14, 22, 20), ColumnCount = 1, RowCount = 3 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
-        var heading = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        heading.Controls.Add(new Label { Text = "NetOn", AutoSize = true, Font = new Font("Segoe UI", 25, FontStyle.Bold), Margin = new Padding(0, 0, 15, 0) });
-        heading.Controls.Add(new Label { Text = "by Voltura", AutoSize = true, ForeColor = AppTheme.Muted, Font = new Font("Segoe UI", 9), Margin = new Padding(0, 20, 0, 0) });
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        var heading = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0, 0, 0, 9) };
+        heading.Controls.Add(new Label { Text = "NetOn", AutoSize = true, Font = new Font("Segoe UI", 20, FontStyle.Bold), Margin = new Padding(0, 0, 9, 0) });
+        heading.Controls.Add(new Label { Text = "by Voltura", AutoSize = true, Font = new Font("Segoe UI", 10), Margin = new Padding(0, 12, 0, 0) });
+        heading.Paint += (_, e) => { using var pen = new Pen(AppTheme.Border); e.Graphics.DrawLine(pen, 0, heading.Height - 1, heading.Width, heading.Height - 1); };
         root.Controls.Add(heading, 0, 0);
-        var body = new Panel { Name = "MainScroll", Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
-        var content = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 9, Margin = new Padding(0, 3, 0, 0) };
+        var content = new TableLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(0, 6, 0, 0), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 7, Margin = Padding.Empty };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int row = 0; row < 9; row++) content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        content.Controls.Add(new Label { Text = "YOUR INTERNET CONNECTION", ForeColor = AppTheme.Muted, Font = new Font("Segoe UI", 8, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 2, 0, 5) }, 0, 0);
-        var stateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-        stateRow.Controls.Add(stateGlyph);
-        stateRow.Controls.Add(status);
-        content.Controls.Add(stateRow, 0, 1);
-        content.Controls.Add(stateDescription, 0, 2);
-        var buttons = new TableLayoutPanel { Name = "ToggleButtons", AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 6, 0, 18) };
+        for (int row = 0; row < content.RowCount; row++) content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        statusText.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        statusText.Controls.Add(status, 0, 0);
+        statusText.Controls.Add(stateDescription, 0, 1);
+        statusRow.Controls.Add(stateGlyph, 0, 0);
+        statusRow.Controls.Add(statusDivider, 1, 0);
+        statusRow.Controls.Add(statusText, 2, 0);
+        content.Controls.Add(statusRow, 0, 0);
+        var buttons = new TableLayoutPanel { Name = "ToggleButtons", AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 14, 0, 14) };
         buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         turnOn.Dock = turnOff.Dock = DockStyle.Fill;
-        turnOn.Margin = new Padding(0, 0, 8, 0); turnOff.Margin = Padding.Empty;
+        turnOn.Margin = new Padding(0, 0, 5, 0); turnOff.Margin = new Padding(5, 0, 0, 0);
         buttons.Controls.Add(turnOn, 0, 0); buttons.Controls.Add(turnOff, 1, 0);
-        content.Controls.Add(buttons, 0, 3);
-        var ipRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0, 0, 0, 8) };
-        ipRow.Controls.AddRange([externalIpLabel, copyIpButton]);
-        content.Controls.Add(ipRow, 0, 4);
-        content.Controls.Add(detailsToggle, 0, 5);
+        content.Controls.Add(buttons, 0, 1);
+        var ipRow = new InsetRow { Name = "AddressPanel", Outlined = true, ColumnCount = 2, Padding = new Padding(14, 8, 9, 8) };
+        ipRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        ipRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        ipRow.Controls.Add(externalIpLabel, 0, 0);
+        ipRow.Controls.Add(copyIpButton, 1, 0);
+        content.Controls.Add(ipRow, 0, 2);
+        content.Controls.Add(detailsToggle, 0, 3);
         connectionDetails.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         connectionDetails.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         connectionDetails.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -121,27 +146,36 @@ internal sealed class MainForm : Form
         connectionDetails.Controls.Add(adapters);
         connectionDetails.Controls.Add(detail);
         connectionDetails.Visible = false;
+        connectionDetails.Margin = new Padding(0, 12, 0, 0);
         detailsToggle.Text = "Show connection details";
         detailsToggle.Click += (_, _) => SetConnectionDetails(!detailsExpanded);
-        content.Controls.Add(connectionDetails, 0, 6);
+        content.Controls.Add(connectionDetails, 0, 4);
         hints.SetToolTip(copyIpButton, "Copy external IP address");
-        content.Controls.Add(error, 0, 7);
-        content.Controls.Add(new Label { Text = "Switches all network connections.", AutoSize = true, ForeColor = AppTheme.Muted, Font = new Font("Segoe UI", 9), Margin = new Padding(0, 12, 0, 0) }, 0, 8);
+        error.Margin = new Padding(0, 8, 0, 0);
+        error.Visible = false;
+        error.TextChanged += (_, _) => error.Visible = error.Text.Length > 0;
+        content.Controls.Add(error, 0, 5);
+        content.Controls.Add(new Label { Text = "Switches all network connections.", AutoSize = true, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(0, 9, 0, 4) }, 0, 6);
         body.Controls.Add(content);
         root.Controls.Add(body, 0, 1);
-        var footer = new TableLayoutPanel { Name = "MainFooter", Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 16, 0, 0) };
+        var footer = new TableLayoutPanel { Name = "MainFooter", Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 15, 0, 0), Font = new Font("Segoe UI", 9.5f) };
+        root.Paint += (_, e) => { using var pen = new Pen(AppTheme.Border); e.Graphics.DrawLine(pen, footer.Left, body.Bottom, footer.Right, body.Bottom); };
         for (int i = 0; i < 4; i++) footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        var hide = new ModernButton { Text = "Hide to tray", Quiet = true };
-        var exit = new ModernButton { Name = "Exit", Text = "Exit NetOn", Quiet = true };
-        var settingsButton = new ModernButton { Name = "Settings", Text = "Settings", Quiet = true };
+        footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var hide = new ModernButton { Name = "HideToTray", Text = "Hide to tray", Symbol = ButtonSymbol.Tray, Quiet = true };
+        var exit = new ModernButton { Name = "Exit", Text = "Exit NetOn", Symbol = ButtonSymbol.Exit, Quiet = true };
+        var settingsButton = new ModernButton { Name = "Settings", Text = "Settings", Symbol = ButtonSymbol.Settings, Quiet = true };
         settingsButton.Click += (_, _) => ShowSettings();
         var footerButtons = new[] { refresh, hide, settingsButton, exit };
         for (int i = 0; i < footerButtons.Length; i++)
         {
             footerButtons[i].Dock = DockStyle.Fill;
+            footerButtons[i].MinimumSize = Size.Empty;
             footerButtons[i].Margin = i == 3 ? Padding.Empty : new Padding(0, 0, 8, 0);
             footer.Controls.Add(footerButtons[i], i, 0);
         }
+        footer.ClientSizeChanged += (_, _) => FitFooter(root, footer, footerButtons);
+        footer.FontChanged += (_, _) => FitFooter(root, footer, footerButtons);
         root.Controls.Add(footer, 0, 2);
         Controls.Add(root);
         var menu = new ContextMenuStrip { ShowItemToolTips = true };
@@ -176,8 +210,20 @@ internal sealed class MainForm : Form
         var startup = new ToolStripMenuItem("Start with Windows") { Tag = "startup", Checked = desktopFeatures && AppSettings.StartWithWindows };
         startup.Click += (_, _) =>
         {
-            try { AppSettings.StartWithWindows = !startup.Checked; startup.Checked = AppSettings.StartWithWindows; settingsWindow?.SyncFromPreferences(startup.Checked); Say(startup.Checked ? "NetOn set to start with Windows" : "NetOn will not start with Windows"); }
-            catch (Exception ex) { Report(ex); }
+            if (!desktopFeatures) return;
+            try
+            {
+                bool enabled = !startup.Checked;
+                SetStartup(enabled);
+                startup.Checked = enabled;
+                settingsWindow?.SyncFromPreferences(enabled);
+            }
+            catch (Exception ex)
+            {
+                startupError = ex.Message;
+                RenderErrors();
+                PresentFailure("Could not change Start with Windows");
+            }
         };
         settingsMenu.DropDownItems.Add(startup);
         var colors = new ToolStripMenuItem("Icon colors");
@@ -198,8 +244,6 @@ internal sealed class MainForm : Form
         mute.Click += (_, _) => { preferences.MuteAllSounds = !preferences.MuteAllSounds; mute.Checked = preferences.MuteAllSounds; if (desktopFeatures) speech.SetMuted(preferences.MuteAllSounds); SavePreferences(); };
         settingsMenu.DropDownItems.Add(mute);
         var voices = new ToolStripMenuItem("Voice");
-        IReadOnlyList<Speech.VoiceChoice> installedVoices = desktopFeatures ? Speech.ListVoices() : [];
-        if (desktopFeatures && preferences.VoiceId is not (null or RecordedVoice.Id) && !installedVoices.Any(v => v.Id == preferences.VoiceId)) preferences.VoiceId = null;
         var defaultVoice = new ToolStripMenuItem("Recorded voice - English") { Tag = "voice:" + RecordedVoice.Id, Checked = preferences.VoiceId is null or RecordedVoice.Id };
         voices.DropDownItems.Add(defaultVoice);
         defaultVoice.Click += (_, _) =>
@@ -208,20 +252,8 @@ internal sealed class MainForm : Form
             foreach (ToolStripMenuItem item in voices.DropDownItems) item.Checked = item == defaultVoice;
             SavePreferences(); Say("NetOn by Voltura AB");
         };
-        if (desktopFeatures)
-        {
-            foreach (var choice in installedVoices)
-            {
-                var item = new ToolStripMenuItem(choice.Name) { Tag = "voice:" + choice.Id, Checked = preferences.VoiceId == choice.Id };
-                item.Click += (_, _) =>
-                {
-                    preferences.VoiceId = choice.Id;
-                    foreach (ToolStripMenuItem option in voices.DropDownItems) option.Checked = option == item;
-                    SavePreferences(); Say("NetOn by Voltura AB");
-                };
-                voices.DropDownItems.Add(item);
-            }
-        }
+        // SAPI can be slow or temporarily unavailable. Never block adapter discovery on it.
+        voices.DropDownOpening += (_, _) => PopulateVoices(voices, defaultVoice);
         settingsMenu.DropDownItems.Add(voices);
         var themeMenu = new ToolStripMenuItem("Appearance");
         foreach (string theme in new[] { "System", "Light", "Dark" })
@@ -237,13 +269,15 @@ internal sealed class MainForm : Form
         }
         settingsMenu.DropDownItems.Add(themeMenu);
         menu.Items.Add(settingsMenu);
-        menu.Items.Add("Refresh status", null, RefreshStatus);
+        trayRefresh.Click += RefreshStatus;
+        menu.Items.Add(trayRefresh);
         menu.Items.Add(copyIp);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(aboutMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit NetOn", null, (_, _) => ExitApp());
         tray = new NotifyIcon { Icon = unknownIcon, Text = "NetOn — reading adapters", ContextMenuStrip = menu, Visible = desktopFeatures };
+        tray.BalloonTipClicked += (_, _) => ShowWindow();
         tray.MouseClick += async (_, e) => { if (e.Button == MouseButtons.Left) await ToggleAsync(); };
         trayToggle.Click += async (_, _) => await ToggleAsync();
         copyIp.Click += async (_, _) => await CopyExternalIpAsync();
@@ -256,14 +290,16 @@ internal sealed class MainForm : Form
         exit.Click += (_, _) => ExitApp();
         adapters.SelectedIndexChanged += (_, _) =>
         {
-            if (rebinding) return;
-            error.Text = "";
-            preferences.AdapterId = Selected?.Id;
+            if (rebinding || exiting || Selected is not { } selected || preferences.AdapterId == selected.Id) return;
+            preferences.AdapterId = selected.Id;
             SavePreferences();
             Render();
         };
-        adapters.DropDownClosed += (_, _) => { if (!exiting && !changing) { ApplySnapshot(snapshot); Render(); } };
-        timer.Tick += async (_, _) => { if (preferences.Theme == "System" && AppTheme.Dark != AppTheme.ResolveDark("System")) ApplyTheme(); await RunScheduledChangeAsync(); await RefreshAsync(); };
+        adapters.DropDownClosed += (_, _) =>
+        {
+            if (!exiting && !Changing && hasSnapshot) { BindAdapters(); Render(); }
+        };
+        timer.Tick += async (_, _) => await TickAsync();
         FormClosing += (_, e) =>
         {
             if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
@@ -273,14 +309,79 @@ internal sealed class MainForm : Form
         ResumeLayout(true);
     }
 
+    private void FitFooter(TableLayoutPanel root, TableLayoutPanel footer, ModernButton[] buttons)
+    {
+        if (!IsHandleCreated || exiting || footer.ClientSize.Width <= 0) return;
+        int gap = LogicalToDeviceUnits(8);
+        int width = buttons.Max(button => TextRenderer.MeasureText(button.Text, footer.Font).Width);
+        int columns = footer.ClientSize.Width < 4 * (width + gap * 2) ? 2 : 4;
+        if (footer.ColumnCount == columns) return;
+        footer.SuspendLayout();
+        try
+        {
+            footer.ColumnCount = columns;
+            footer.RowCount = 4 / columns;
+            footer.ColumnStyles.Clear();
+            footer.RowStyles.Clear();
+            for (int i = 0; i < columns; i++) footer.ColumnStyles.Add(new(SizeType.Percent, 100 / columns));
+            for (int i = 0; i < footer.RowCount; i++) footer.RowStyles.Add(new(SizeType.Percent, 100 / footer.RowCount));
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                int column = i % columns, row = i / columns;
+                footer.SetCellPosition(buttons[i], new(column, row));
+                buttons[i].Margin = new Padding(0, 0, column < columns - 1 ? gap : 0, row < footer.RowCount - 1 ? gap : 0);
+            }
+            root.RowStyles[2].Height = LogicalToDeviceUnits(columns == 4 ? 58 : 108);
+        }
+        finally { footer.ResumeLayout(true); }
+    }
+
+    internal async Task TickAsync()
+    {
+        if (exiting) return;
+        if (preferences.Theme == "System" && AppTheme.SystemThemeChanged) ApplyTheme();
+        // Keep the countdown moving while a provider read or change is pending.
+        else if (schedule.Due is not null) Render();
+        await RunScheduledChangeAsync();
+        await RefreshAsync();
+    }
+
     // A faithful tray startup; the optional adapter window opens from the menu or a second launch.
     protected override void SetVisibleCore(bool value) => base.SetVisibleCore(value && showRequested);
 
     internal void Start()
     {
+        if (exiting || timer.Enabled) return;
+        if (desktopFeatures) speech.SetMuted(preferences.MuteAllSounds);
         _ = RefreshAsync();
         timer.Start();
-        if (desktopFeatures) { speech.SetMuted(preferences.MuteAllSounds); _ = ReadExternalIpAsync(); }
+    }
+
+    private void PopulateVoices(ToolStripMenuItem voices, ToolStripMenuItem defaultVoice)
+    {
+        while (voices.DropDownItems.Count > 1)
+        {
+            var old = voices.DropDownItems[1];
+            voices.DropDownItems.RemoveAt(1);
+            old.Dispose();
+        }
+        defaultVoice.Checked = true;
+        foreach (var choice in listVoices())
+        {
+            var item = new ToolStripMenuItem(choice.Name.Replace("&", "&&"))
+            {
+                Tag = "voice:" + choice.Id, ForeColor = AppTheme.Ink, Padding = defaultVoice.Padding,
+                Checked = string.Equals(preferences.VoiceId, choice.Id, StringComparison.OrdinalIgnoreCase)
+            };
+            if (item.Checked) defaultVoice.Checked = false;
+            item.Click += (_, _) =>
+            {
+                preferences.VoiceId = choice.Id;
+                foreach (ToolStripMenuItem option in voices.DropDownItems) option.Checked = option == item;
+                SavePreferences(); Say("NetOn by Voltura AB");
+            };
+            voices.DropDownItems.Add(item);
+        }
     }
 
     public void RequestShow()
@@ -299,20 +400,50 @@ internal sealed class MainForm : Form
     {
         detailsExpanded = visible;
         connectionDetails.Visible = visible;
+        detailsToggle.Symbol = visible ? ButtonSymbol.Collapse : ButtonSymbol.Expand;
         detailsToggle.Text = visible ? "Hide connection details" : "Show connection details";
         detailsToggle.AccessibleDescription = visible ? "Connection details expanded" : "Connection details collapsed";
-        if (visible && ClientSize.Height < 680 * DeviceDpi / 96)
+        if (visible && WindowState == FormWindowState.Normal && ClientSize.Height < LogicalToDeviceUnits(604))
         {
-            SetBounds(Left, Top, Width, Height + 680 * DeviceDpi / 96 - ClientSize.Height, BoundsSpecified.Height);
             var screen = Screen.FromControl(this).WorkingArea;
+            collapsedHeight = Height;
+            int height = Math.Min(screen.Height, Height + LogicalToDeviceUnits(604) - ClientSize.Height);
+            SetBounds(Left, Top, Width, height, BoundsSpecified.Height);
+            expandedHeight = Height;
             if (Bottom > screen.Bottom) Top = Math.Max(screen.Top, screen.Bottom - Height);
         }
+        if (!visible)
+        {
+            // Undo automatic growth only. Preserve any size the user chose.
+            if (WindowState == FormWindowState.Normal && Height == expandedHeight && collapsedHeight > 0) Height = collapsedHeight;
+            collapsedHeight = expandedHeight = 0;
+        }
+        if (visible) body.ScrollControlIntoView(connectionDetails.Height <= body.ClientSize.Height ? connectionDetails : adapters);
     }
 
     internal void ShowWindow()
     {
+        if (exiting || IsDisposed) return;
+        if (OwnedForms.FirstOrDefault(form => form.Modal && form.Visible) is { } dialog) { dialog.Activate(); return; }
+        bool reopening = !Visible || WindowState == FormWindowState.Minimized;
         if (!Visible) SetConnectionDetails(false);
-        showRequested = true; Show(); RestoreIfMinimized(); Activate();
+        showRequested = true;
+        Show();
+        RestoreIfMinimized();
+        FitToScreen();
+        if (reopening && error.Text.Length > 0) body.ScrollControlIntoView(error);
+        Activate();
+    }
+
+    internal void FitToScreen()
+    {
+        if (WindowState != FormWindowState.Normal) return;
+        var area = Screen.FromControl(this).WorkingArea;
+        WindowFit.Constrain(this, area);
+        // A monitor can be disconnected while NetOn is hidden in the tray.
+        var caption = new Rectangle(Left, Top, Width, SystemInformation.CaptionHeight);
+        if (!Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(caption)))
+            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
     }
 
     internal void RestoreIfMinimized()
@@ -327,166 +458,252 @@ internal sealed class MainForm : Form
         base.OnResize(e);
     }
 
-    private async void RefreshStatus(object? sender, EventArgs e)
-    {
-        await RefreshAsync(clearErrors: true);
-        if (desktopFeatures) await ReadExternalIpAsync();
-    }
+    private async void RefreshStatus(object? sender, EventArgs e) => await RefreshAsync(clearErrors: true);
 
     internal async Task RefreshAsync(bool clearErrors = false)
     {
-        if (refreshing || changing || exiting) return;
-        refreshing = true;
-        int readVersion = operationVersion;
+        if (Changing || exiting || explicitRefresh || (activeRead is not null && !clearErrors)) return;
+        // A manual refresh supersedes a poll that may have started before a device change.
+        var previous = activeRead;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        activeRead = request;
+        explicitRefresh = clearErrors;
+        if (explicitRefresh) refresh.Enabled = trayRefresh.Enabled = false;
+        previous?.Cancel();
         try
         {
-            var found = await service.ReadAsync(lifetime.Token);
-            if (exiting || IsDisposed || changing || readVersion != operationVersion) return;
-            if (clearErrors || discoveryError) error.Text = "";
-            discoveryError = false;
-            // The user can select an adapter while a background read is in progress.
-            ApplySnapshot(found, rebind: !adapterListOpen());
+            var found = clearErrors ? await service.ReadAsync(request.Token) : await service.PollAsync(request.Token);
+            if (request.IsCancellationRequested || exiting) return;
+            if (clearErrors)
+            {
+                // A network refresh does not retry pending preference or startup writes.
+                changeError = null;
+                InvalidateExternalIp();
+            }
+            ApplySnapshot(found);
             Render();
-            if (desktopFeatures && snapshot.Any(a => a.Enabled) && DateTimeOffset.UtcNow >= nextIpRead) _ = ReadExternalIpAsync();
+            if (desktopFeatures && (lastIpAttempt is null || clock.GetElapsedTime(lastIpAttempt.Value) >= TimeSpan.FromMinutes(1)))
+                _ = ReadExternalIpAsync();
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        catch (Exception ex) { if (!exiting && readVersion == operationVersion) { hasSnapshot = false; Report(ex, fromDiscovery: true); Render(); } }
-        finally { refreshing = false; }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (request.IsCancellationRequested || exiting) return;
+            DiscoveryFailed(ex);
+            Render();
+        }
+        finally
+        {
+            if (activeRead == request)
+            {
+                activeRead = null;
+                explicitRefresh = false;
+                if (!exiting) refresh.Enabled = trayRefresh.Enabled = !Changing;
+            }
+        }
     }
 
-    private void ApplySnapshot(List<Adapter> found, bool rebind = true)
+    private void DiscoveryFailed(Exception ex)
     {
-        if (!snapshot.Where(a => a.Enabled).Select(a => a.Id).Order().SequenceEqual(found.Where(a => a.Enabled).Select(a => a.Id).Order())) InvalidateExternalIp();
+        hasSnapshot = false;
+        discoveryError = ex.Message;
+        InvalidateExternalIp();
+    }
+
+    private void ApplySnapshot(List<Adapter> found)
+    {
+        // Link state can change without an administrative change, for example after Wi-Fi reconnects.
+        static IEnumerable<(Guid Id, string Status)> Links(List<Adapter> rows) =>
+            rows.Where(a => a.Enabled).Select(a => (a.Id, a.Status)).OrderBy(link => link.Id);
+        if (found.Any(a => a.IncompleteInventory) || !Links(snapshot).SequenceEqual(Links(found))) InvalidateExternalIp();
         snapshot = found;
-        Guid? desired = Selected?.Id ?? preferences.AdapterId;
-        if (desired is null || !found.Any(a => a.Id == desired)) desired = found.FirstOrDefault(a => a.Status == "Connected")?.Id ?? found.FirstOrDefault()?.Id;
-        // Don't rebuild the dropdown every timer tick; that steals focus and closes it.
-        bool changed = !adapters.Items.Cast<Adapter>().SequenceEqual(found);
-        if (changed && rebind)
-        {
-            rebinding = true;
-            adapters.BeginUpdate();
-            try
-            {
-                adapters.Items.Clear();
-                adapters.Items.AddRange(found.Cast<object>().ToArray());
-                adapters.SelectedItem = found.FirstOrDefault(a => a.Id == desired);
-            }
-            finally { adapters.EndUpdate(); rebinding = false; }
-            adapters.Parent?.PerformLayout();
-        }
-        if (Selected is { } selected && preferences.AdapterId != selected.Id) { preferences.AdapterId = selected.Id; SavePreferences(); }
         hasSnapshot = true;
+        discoveryError = null;
+        if (!adapterListOpen()) BindAdapters();
+    }
+
+    private void BindAdapters()
+    {
+        // A temporary fallback (such as an unplugged dock) must not overwrite the user's choice.
+        if (adapters.Items.Cast<Adapter>().SequenceEqual(snapshot)) return;
+        var desired = snapshot.FirstOrDefault(a => a.Id == preferences.AdapterId)
+            ?? snapshot.FirstOrDefault(a => a.Enabled && a.Status == "Connected")
+            ?? snapshot.FirstOrDefault(a => a.Enabled) ?? Selected ?? snapshot.FirstOrDefault();
+        rebinding = true;
+        adapters.BeginUpdate();
+        try
+        {
+            adapters.Items.Clear();
+            adapters.Items.AddRange(snapshot.Cast<object>().ToArray());
+            adapters.SelectedItem = desired;
+        }
+        finally { adapters.EndUpdate(); rebinding = false; }
+        adapters.Parent?.PerformLayout();
     }
 
     private async Task ToggleAsync()
     {
-        if (!hasSnapshot || snapshot.Count == 0) { ShowWindow(); return; }
-        await ChangeAsync(!snapshot.Any(a => a.Enabled));
+        if (Changing || exiting || service.ChangePending) return;
+        if (!AdapterState.HasValue && !CanRestore) { ShowWindow(); return; }
+        await ChangeAsync(AdapterState != true);
     }
+
+    private bool CanChange(bool enable) => !Changing && !exiting && !service.ChangePending && (AdapterState.HasValue || (enable && CanRestore));
 
     internal async Task ChangeAsync(bool enable)
     {
-        if (changing || exiting || !hasSnapshot || snapshot.Count == 0) return;
-        changing = true;
-        operationVersion++;
+        if (!CanChange(enable)) return;
+        pendingChange = enable;
+        var previous = activeRead;
+        activeRead = null;
+        explicitRefresh = false;
+        previous?.Cancel();
         InvalidateExternalIp();
-        discoveryError = false;
+        changeError = null;
         Render();
-        status.Text = enable ? "Turning on…" : "Turning off…";
-        tray.Icon = Icon = unknownIcon;
-        stateGlyph.State = null;
-        stateDescription.Text = enable ? "Enabling network adapters…" : "Disabling network adapters…";
-        tray.Text = enable ? "NetOn — turning internet ON" : "NetOn — turning internet OFF";
-        error.Text = "";
         try
         {
             var found = await internetSwitch.SetEnabledAsync(enable, lifetime.Token);
-            if (exiting) return;
-            ApplySnapshot(found);
+            if (!exiting) ApplySnapshot(found);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (!exiting)
+            if (exiting) return;
+            bool retrySave = enable && preferences.RecoveryClearPending;
+            changeError = retrySave ? $"Windows restored the connections. NetOn could not save the update. Choose Turn on to retry saving.\n{ex.Message}" : ex.Message;
+            RenderErrors();
+            PresentFailure(retrySave ? "Could not save the restored connections" : enable ? "Could not turn internet on" : "Could not turn internet off");
+            try
             {
-                Report(ex);
-                try { ApplySnapshot(await service.ReadAsync(lifetime.Token)); }
-                catch { hasSnapshot = false; }
+                var current = await service.ReadAsync(lifetime.Token);
+                if (!exiting) ApplySnapshot(current);
             }
+            catch (Exception readError) { if (!exiting) DiscoveryFailed(readError); }
         }
         finally
         {
-            changing = false;
-            if (!exiting && !IsDisposed)
+            pendingChange = null;
+            if (!exiting)
             {
                 Render();
-                if (desktopFeatures && snapshot.Any(a => a.Enabled)) _ = ReadExternalIpAsync();
+                if (desktopFeatures) _ = ReadExternalIpAsync();
             }
         }
     }
 
     internal void ScheduleChange(bool enable, TimeSpan delay)
     {
+        if (exiting) return;
         schedule.Set(enable, delay);
         Render();
     }
 
     internal async Task RunScheduledChangeAsync()
     {
-        if (changing || exiting || !hasSnapshot || snapshot.Count == 0) return;
-        if (schedule.TakeDue() is not bool enable) return;
-        await ChangeAsync(enable);
+        if (CanChange(schedule.Enabled) && schedule.TakeDue() is bool enable) await ChangeAsync(enable);
     }
 
     private void Render()
     {
+        if (exiting) return;
+        RenderErrors();
         scheduleSummary.Text = schedule.Describe();
         cancelSchedule.Enabled = schedule.Due is not null;
-        stateGlyph.Enabled = !changing && hasSnapshot && snapshot.Count > 0;
-        adapters.Enabled = !changing;
-        refresh.Enabled = !changing;
-        bool anyEnabled = snapshot.Any(a => a.Enabled);
-        bool known = hasSnapshot && snapshot.Count > 0;
-        if (known && !anyEnabled) externalIp = "";
-        externalIpLabel.Text = "External IP: " + (!known ? "unavailable" : !anyEnabled ? "unavailable while off" : externalIp.Length > 0 ? externalIp : readingIp ? "checking…" : "unavailable");
-        copyIpButton.Enabled = !changing && known && anyEnabled && externalIp.Length > 0;
-        copyIp.Enabled = !changing && known && anyEnabled && !readingIp;
-        turnOn.Enabled = !changing && known && (!anyEnabled || preferences.OffRequested);
-        turnOff.Enabled = !changing && known && anyEnabled;
-        trayToggle.Enabled = !changing && known;
-        UpdateMenuSwitch(changing || !known ? null : anyEnabled);
-        trayToggle.ToolTipText = changing ? "Changing network connections" : !known ? "Network status unavailable" : anyEnabled ? "Turn Internet connection Off" : "Turn Internet connection On";
-        trayToggle.AccessibleName = known ? $"Internet {(anyEnabled ? "on" : "off")}" : "Internet status unavailable";
-        trayToggle.AccessibleDescription = trayToggle.ToolTipText;
-        if (changing) return;
-        bool? enabled = known ? anyEnabled : null;
-        stateGlyph.State = enabled;
-        Icon icon = enabled switch { true => customOn ?? onIcon, false => customOff ?? offIcon, null => unknownIcon };
-        tray.Icon = Icon = icon;
-        if (!known)
+        bool? state = AdapterState;
+        Color backdrop = AppTheme.StatusBackground(Changing ? null : state);
+        statusRow.BackColor = statusText.BackColor = stateGlyph.BackColor = status.BackColor = stateDescription.BackColor = backdrop;
+        statusDivider.BackColor = AppTheme.Border;
+        stateDescription.ForeColor = AppTheme.Ink;
+        bool busy = service.ChangePending;
+        bool canToggle = !Changing && !busy && (state.HasValue || CanRestore);
+        stateGlyph.Enabled = trayToggle.Enabled = canToggle;
+        adapters.Enabled = !Changing && adapters.Items.Count > 0;
+        adapters.EmptyText = !hasSnapshot ? "Status unavailable" : "No adapters found";
+        refresh.Enabled = trayRefresh.Enabled = !Changing && !explicitRefresh;
+        externalIpLabel.Text = "External IP: " + (Changing || state is null ? "unavailable" : state == false ? "unavailable while off" :
+            externalIp.Length > 0 ? externalIp : activeIpRead is not null ? "checking…" : "unavailable");
+        copyIpButton.Enabled = !Changing && state == true && externalIp.Length > 0;
+        copyIp.Enabled = !Changing && state == true && activeIpRead is null;
+        turnOn.Enabled = !Changing && !busy && (state == false || CanRestore || (state == true && preferences.RecoveryClearPending));
+        if (turnOn.Tag as bool? != preferences.RecoveryClearPending)
         {
-            status.Text = "Checking…";
-            stateDescription.Text = "Refresh to check your connection.";
-            status.ForeColor = Color.DimGray;
-            detail.Text = hasSnapshot ? "Choose an adapter above. If none are listed, connect one and refresh." : "Refresh to read the adapter status.";
-            tray.Text = "NetOn — status unavailable";
+            turnOn.Tag = preferences.RecoveryClearPending;
+            hints.SetToolTip(turnOn, preferences.RecoveryClearPending ? "Retry saving the restored connections" : "Turn internet access on");
+        }
+        turnOff.Enabled = !Changing && state == true;
+        UpdateMenuSwitch(Changing ? null : state);
+        if (pendingChange is bool enabling)
+        {
+            status.Text = enabling ? "Turning on…" : "Turning off…";
+            status.ForeColor = AppTheme.Muted;
+            tray.Icon = Icon = unknownIcon;
+            stateGlyph.State = null;
+            stateDescription.Text = enabling ? "Enabling network adapters…" : "Disabling network adapters…";
+            stateGlyph.AccessibleName = trayToggle.AccessibleName = status.Text;
+            stateGlyph.AccessibleDescription = trayToggle.AccessibleDescription = trayToggle.ToolTipText = stateDescription.Text;
+            tray.Text = enabling ? "NetOn — turning internet ON" : "NetOn — turning internet OFF";
+            if (schedule.Due is not null) stateDescription.Text += "\nScheduled: " + scheduleSummary.Text;
             return;
         }
-        status.Text = anyEnabled ? "Internet is on" : "Internet is off";
-        stateDescription.Text = anyEnabled ? "Network access is allowed." : "All network adapters are disabled.";
-        if (schedule.Due is not null) stateDescription.Text += "\nScheduled: " + scheduleSummary.Text;
-        status.ForeColor = anyEnabled ? AppTheme.Positive : AppTheme.Negative;
-        detail.Text = Selected is { } adapter ? $"{adapter.Description}\n{adapter.Name}: {adapter.Status}\nEnabled adapters: {snapshot.Count(a => a.Enabled)} of {snapshot.Count}" : $"Enabled adapters: {snapshot.Count(a => a.Enabled)} of {snapshot.Count}";
-        string tip = $"NetOn: Internet {(anyEnabled ? "ON" : "OFF")}\nClick to turn internet {(anyEnabled ? "OFF" : "ON")}";
-        if (schedule.Due is not null) tip += "\n" + scheduleSummary.Text;
-        if (anyEnabled && externalIp.Length > 0) tip += "\n" + externalIp;
-        tray.Text = tip.Length > 127 ? tip[..127] : tip;
-        if (announcedState != anyEnabled)
+
+        stateGlyph.State = state;
+        tray.Icon = Icon = state switch { true => customOn ?? onIcon, false => customOff ?? offIcon, null => unknownIcon };
+        trayToggle.ToolTipText = state switch
         {
-            Say(anyEnabled ? "Internet enabled" : "Internet disabled");
-            announcedState = anyEnabled;
+            true => "Turn Internet connection Off", false => "Turn Internet connection On",
+            null when busy => "Waiting for Windows", null when CanRestore => "Restore previous connections", _ => "Network status unavailable"
+        };
+        trayToggle.AccessibleName = state switch { true => "Internet on", false => "Internet off", _ => trayToggle.ToolTipText };
+        trayToggle.AccessibleDescription = trayToggle.ToolTipText;
+        string tip;
+        if (state is null)
+        {
+            bool initialRead = !hasSnapshot && discoveryError is null;
+            bool empty = hasSnapshot && snapshot.Count == 0;
+            status.Text = busy ? "Waiting for Windows" : initialRead ? "Checking…" : empty ? "No adapters found" : "Status unavailable";
+            status.ForeColor = AppTheme.Muted;
+            stateDescription.Text = busy ? "Windows is still changing network connections."
+                : CanRestore ? "Choose Turn on to restore your previous connections."
+                : snapshot.Any(a => a.IncompleteInventory) ? "Windows returned only part of the adapter list. Select Refresh to try again."
+                : initialRead ? "Reading network adapters…"
+                : empty ? "Check your adapters in Windows Settings, then select Refresh."
+                : "Windows could not confirm the adapter status. Select Refresh to try again.";
+            if (CanRestore || busy)
+            {
+                stateGlyph.AccessibleName = trayToggle.ToolTipText;
+                stateGlyph.AccessibleDescription = stateDescription.Text;
+            }
+            tip = $"NetOn — {status.Text}" + (canToggle ? "\nClick to restore connections" : "");
         }
+        else
+        {
+            bool enabled = state.Value;
+            status.Text = enabled ? "Internet is on" : "Internet is off";
+            stateDescription.Text = enabled ? "Network access is allowed." : "All detected network adapters are disabled.";
+            if (enabled && preferences.RestoreAdapterIds.Except(snapshot.Where(a => a.Enabled).Select(a => a.Id)).Any())
+                stateDescription.Text += "\nChoose Turn on to restore the remaining connections.";
+            status.ForeColor = enabled ? AppTheme.Positive : AppTheme.Negative;
+            tip = $"NetOn: Internet {(enabled ? "ON" : "OFF")}\nClick to turn internet {(enabled ? "OFF" : "ON")}";
+            if (announcedState != enabled)
+            {
+                Say(enabled ? "Internet enabled" : "Internet disabled");
+                announcedState = enabled;
+            }
+        }
+        string counts = $"Enabled adapters: {snapshot.Count(a => a.Enabled)} of {snapshot.Count}";
+        if (snapshot.Any(a => !a.Known)) counts += $" ({snapshot.Count(a => !a.Known)} unknown)";
+        detail.Text = !hasSnapshot ? "Refresh to read the adapter status." : snapshot.Count == 0 ? "No network adapters are available."
+            : Selected is { } adapter ? $"{adapter.Description}\n{adapter.Name}: {adapter.Status}\n{counts}" : counts;
+        if (changeError is not null) tip += "\nChange failed. Open NetOn for details.";
+        if (schedule.Due is not null)
+        {
+            stateDescription.Text += "\nScheduled: " + scheduleSummary.Text;
+            tip += "\n" + scheduleSummary.Text;
+        }
+        // Never show a truncated address in a length-limited Windows tooltip.
+        if (state == true && externalIp.Length > 0 && tip.Length + 1 + externalIp.Length <= 127) tip += "\n" + externalIp;
+        tray.Text = tip.Length > 127 ? tip[..126] + "…" : tip;
     }
 
     private void UpdateMenuSwitch(bool? state)
@@ -513,6 +730,7 @@ internal sealed class MainForm : Form
         }
         PaintControls(this);
         error.ForeColor = AppTheme.Negative;
+        externalIpLabel.ForeColor = AppTheme.Ink;
         void ThemeMenu(ToolStrip strip)
         {
             strip.Renderer = new ThemedMenuRenderer(); strip.BackColor = AppTheme.Surface; strip.ForeColor = AppTheme.Ink;
@@ -527,7 +745,7 @@ internal sealed class MainForm : Form
                     {
                         if (key == "startup") entry.Checked = desktopFeatures && AppSettings.StartWithWindows;
                         else if (key == "mute") entry.Checked = preferences.MuteAllSounds;
-                        else if (key.StartsWith("voice:")) entry.Checked = key[6..] == (preferences.VoiceId ?? RecordedVoice.Id);
+                        else if (key.StartsWith("voice:")) entry.Checked = string.Equals(key[6..], preferences.VoiceId ?? RecordedVoice.Id, StringComparison.OrdinalIgnoreCase);
                         else if (key.StartsWith("theme:")) entry.Checked = key[6..] == preferences.Theme;
                     }
                     entry.Padding = new Padding(8, 6, 8, 6);
@@ -542,13 +760,40 @@ internal sealed class MainForm : Form
         Render();
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UpdateDetailSpacing(); int dark = AppTheme.Dark ? 1 : 0; DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); }
-    protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); UpdateDetailSpacing(); }
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        UpdateDetailSpacing();
+        WindowFit.Constrain(this, Screen.FromControl(this).WorkingArea);
+    }
     private void UpdateDetailSpacing() => detail.Margin = new Padding(0, (int)Math.Ceiling(18 * DeviceDpi / 96f), 0, (int)Math.Ceiling(7 * DeviceDpi / 96f));
-    private void Report(Exception ex, bool fromDiscovery = false) { if (exiting || IsDisposed) return; discoveryError = fromDiscovery; error.Text = ex.Message; }
+    private void RenderErrors() => error.Text = string.Join(Environment.NewLine,
+        new[] { changeError, discoveryError, preferenceError, startupError, copyError }.Where(e => !string.IsNullOrWhiteSpace(e)).Distinct());
+
+    private void PresentFailure(string title)
+    {
+        if (exiting) return;
+        if (Visible && WindowState != FormWindowState.Minimized)
+        {
+            body.ScrollControlIntoView(error);
+            return;
+        }
+        if (!desktopFeatures) return;
+        try { tray.ShowBalloonTip(5000, title, "Open NetOn for details.", ToolTipIcon.Warning); }
+        catch (System.ComponentModel.Win32Exception) { } // The error remains available in the main window.
+    }
+
+    private void ReportPreferenceFailure(Exception ex)
+    {
+        preferenceError = ex.Message;
+        RenderErrors();
+        PresentFailure("Could not save your settings");
+    }
+
     private void SavePreferences()
     {
-        try { persistPreferences(); }
-        catch (Exception ex) { Report(ex); settingsWindow?.ReportSaveFailure(); }
+        try { persistPreferences(); preferenceError = null; RenderErrors(); settingsWindow?.ReportSaveSuccess(); }
+        catch (Exception ex) { ReportPreferenceFailure(ex); settingsWindow?.ReportSaveFailure(); }
         finally { settingsWindow?.SyncFromPreferences(); }
     }
 
@@ -559,18 +804,27 @@ internal sealed class MainForm : Form
         settingsWindow = settings;
         try { settings.ShowDialog(this); }
         finally { settingsWindow = null; }
-        ApplyTheme();
+        if (!exiting) ApplyTheme();
     }
 
-    internal SettingsForm CreateSettingsForm() => new SettingsForm(preferences, desktopFeatures ? Speech.ListVoices() : [],
-            desktopFeatures && AppSettings.StartWithWindows,
-            enabled =>
-            {
-                if (!desktopFeatures) return;
-                AppSettings.StartWithWindows = enabled;
-                Say(enabled ? "NetOn set to start with Windows" : "NetOn will not start with Windows");
-            },
-            () => { if (desktopFeatures) speech.SetMuted(preferences.MuteAllSounds); RebuildIcons(); ApplyTheme(); persistPreferences(); },
+    private void SetStartup(bool enabled)
+    {
+        if (!desktopFeatures) return;
+        UpdateStartup(enabled, value => AppSettings.StartWithWindows = value, () => AppSettings.StartWithWindows);
+        startupError = null;
+        RenderErrors();
+        Say(enabled ? "NetOn set to start with Windows" : "NetOn will not start with Windows");
+    }
+
+    internal static void UpdateStartup(bool enabled, Action<bool> write, Func<bool> read)
+    {
+        write(enabled);
+        if (read() != enabled) throw new IOException("Windows could not confirm the Start with Windows setting. Try again.");
+    }
+
+    internal SettingsForm CreateSettingsForm() => new SettingsForm(preferences, listVoices(),
+            desktopFeatures && AppSettings.StartWithWindows, SetStartup,
+            () => { if (desktopFeatures) speech.SetMuted(preferences.MuteAllSounds); ApplyTheme(); persistPreferences(); preferenceError = null; RenderErrors(); },
             ChooseColor,
             () =>
             {
@@ -599,63 +853,108 @@ internal sealed class MainForm : Form
         Render(); previousOn?.Dispose(); previousOff?.Dispose();
     }
 
-    internal async Task ReadExternalIpAsync()
+    // A canceled lookup returns null. A current but unavailable address returns an empty string.
+    internal async Task<string?> ReadExternalIpAsync()
     {
-        if (readingIp || changing || exiting || !hasSnapshot || !snapshot.Any(a => a.Enabled)) return;
-        int generation = ipGeneration;
-        readingIp = true;
+        if (activeIpRead is not null || Changing || exiting || AdapterState != true) return null;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        activeIpRead = request;
         externalIp = "";
         hints.SetToolTip(copyIpButton, "Copy external IP address");
-        nextIpRead = DateTimeOffset.UtcNow.AddMinutes(1);
+        lastIpAttempt = clock.GetTimestamp();
         Render();
         try
         {
-            string value = (await externalIpLookup(lifetime.Token)).Trim();
-            if (generation == ipGeneration && System.Net.IPAddress.TryParse(value, out _) && !exiting && snapshot.Any(a => a.Enabled)) { externalIp = value; Render(); }
-        }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { externalIp = ""; }
-        finally
-        {
-            readingIp = false;
-            if (!exiting && !IsDisposed)
+            string value = (await externalIpLookup(request.Token)).Trim();
+            if (!request.IsCancellationRequested && !exiting && AdapterState == true && IsIpAddress(value))
             {
-                Render();
-                if (generation != ipGeneration && desktopFeatures) _ = ReadExternalIpAsync();
+                externalIp = value;
+                if (copyError == IpUnavailable) copyError = null;
             }
         }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or InvalidOperationException)
+        {
+            // An unavailable or malformed response must leave the switch usable.
+        }
+        finally
+        {
+            if (activeIpRead == request)
+            {
+                activeIpRead = null;
+                if (!exiting) Render();
+            }
+        }
+        return request.IsCancellationRequested ? null : externalIp;
+    }
+
+    private static bool IsIpAddress(string value)
+    {
+        // IPAddress.TryParse also accepts numbers, hex and shortened IPv4 addresses.
+        if (value.Length > 45 || value.Contains('%') || !IPAddress.TryParse(value, out var address)) return false;
+        if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) return false;
+        return address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+            ? !address.IsIPv6LinkLocal && !address.IsIPv6Multicast && value[0] != '['
+            : address.ToString() == value && !address.Equals(IPAddress.Broadcast);
     }
 
     private void InvalidateExternalIp()
     {
-        ipGeneration++;
+        var request = activeIpRead;
+        activeIpRead = null;
+        request?.Cancel();
         externalIp = "";
-        nextIpRead = DateTimeOffset.MinValue;
+        lastIpAttempt = null;
+        copyError = null;
+        hints.SetToolTip(copyIpButton, "Copy external IP address");
     }
 
-    private static async Task<string> LookupExternalIpAsync(CancellationToken token)
+    private static Task<string> LookupExternalIpAsync(CancellationToken token) => LookupExternalIpAsync(new HttpClientHandler(), token);
+
+    internal static async Task<string> LookupExternalIpAsync(HttpMessageHandler handler, CancellationToken token)
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-        return await client.GetStringAsync("https://api.ipify.org", token);
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 1024 };
+        try { return await client.GetStringAsync("https://api.ipify.org", token); }
+        catch (HttpRequestException ex) when (ex.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError)
+        {
+            // Keep returning IPv4 where possible, but support IPv6-only networks.
+            token.ThrowIfCancellationRequested();
+            return await client.GetStringAsync("https://api64.ipify.org", token);
+        }
     }
 
     internal async Task CopyExternalIpAsync()
     {
+        if (Changing || exiting || AdapterState != true || activeIpRead is not null) return;
         copyIp.Enabled = false;
+        bool failed = false;
         try
         {
-            if (externalIp.Length == 0) await ReadExternalIpAsync();
-            if (exiting) return;
-            if (externalIp.Length == 0) error.Text = "External IP is unavailable.";
-            else { copyExternalIp(externalIp); hints.SetToolTip(copyIpButton, "Copied"); }
+            string? address = externalIp.Length > 0 ? externalIp : await ReadExternalIpAsync();
+            if (exiting || Changing || AdapterState != true || address is null || address != externalIp) return;
+            if (address.Length == 0) { copyError = IpUnavailable; failed = true; }
+            else
+            {
+                copyExternalIp(address);
+                hints.SetToolTip(copyIpButton, "Copied");
+                copyError = null;
+            }
         }
-        catch (Exception ex) { Report(ex); }
-        finally { if (!exiting) Render(); }
+        catch (Exception ex) { copyError = ex.Message; failed = true; }
+        finally
+        {
+            if (!exiting)
+            {
+                Render();
+                if (failed) PresentFailure("Could not copy the external IP");
+            }
+        }
     }
 
     internal void ExitApp()
     {
         if (exiting) return;
         exiting = true;
+        schedule.Cancel();
         timer.Stop();
         lifetime.Cancel();
         tray.Visible = false;
@@ -664,9 +963,12 @@ internal sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !resourcesDisposed)
         {
-            exiting = true; lifetime.Cancel(); timer.Dispose();
+            resourcesDisposed = true;
+            exiting = true;
+            schedule.Cancel();
+            lifetime.Cancel(); lifetime.Dispose(); timer.Dispose();
             tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
             speech.Dispose(); onIcon.Dispose(); offIcon.Dispose(); unknownIcon.Dispose(); customOn?.Dispose(); customOff?.Dispose();
             menuFont.Dispose(); hints.Dispose(); menuSwitchImage?.Dispose();

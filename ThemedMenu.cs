@@ -13,21 +13,42 @@ internal sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
     protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
     {
         if (!e.Item.Selected || !e.Item.Enabled) return;
+        // Padded dropdown items can extend past the visible right edge of their owner.
+        int width = Math.Min(e.Item.Width, e.ToolStrip is { } menu ? menu.ClientSize.Width - e.Item.Bounds.Left : e.Item.Width);
+        float scale = (e.ToolStrip?.DeviceDpi ?? 96) / 96f;
+        float inset = Math.Max(1, scale);
+        using var shape = AppTheme.Rounded(new RectangleF(4, inset, width - 8, e.Item.Height - 2 * inset), 5 * scale);
+        using var fill = new SolidBrush(AppTheme.Hover);
+        using var outline = new Pen(AppTheme.Positive, inset);
+        var old = e.Graphics.SmoothingMode;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var shape = AppTheme.Rounded(new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2), 5 * (e.ToolStrip?.DeviceDpi ?? 96) / 96f);
-        using var fill = new SolidBrush(AppTheme.Hover); e.Graphics.FillPath(fill, shape);
+        e.Graphics.FillPath(fill, shape);
+        e.Graphics.DrawPath(outline, shape);
+        e.Graphics.SmoothingMode = old;
     }
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
-        e.TextColor = e.Item.Enabled ? AppTheme.Ink : AppTheme.Muted;
-        base.OnRenderItemText(e);
+        var rect = e.TextRectangle;
+        e.TextRectangle = new Rectangle(rect.X, 0, rect.Width, e.Item.Height);
+        if (e.Item.Enabled)
+        {
+            e.TextColor = AppTheme.HighContrast && e.Item.Selected ? AppTheme.SelectionText : AppTheme.Ink;
+            base.OnRenderItemText(e);
+            return;
+        }
+        // WinForms forces GrayText on disabled items, including the read-only schedule summary.
+        TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, AppTheme.DisabledText, e.TextFormat);
     }
     protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
     {
         using var pen = new Pen(AppTheme.Border);
         e.Graphics.DrawLine(pen, 13, e.Item.Height / 2, e.Item.Width - 13, e.Item.Height / 2);
     }
-    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = AppTheme.Muted; base.OnRenderArrow(e); }
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        e.ArrowColor = AppTheme.HighContrast && e.Item?.Selected == true ? AppTheme.SelectionText : AppTheme.Muted;
+        base.OnRenderArrow(e);
+    }
     protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -35,7 +56,8 @@ internal sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
         float scale = (e.ToolStrip?.DeviceDpi ?? 96) / 96f;
         float size = Math.Min(14 * scale, Math.Min(image.Width, image.Height));
         var r = new RectangleF(image.Left + (image.Width - size) / 2, image.Top + (image.Height - size) / 2, size, size);
-        using var pen = new Pen(AppTheme.Positive, Math.Max(1.5f, 1.7f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        Color ink = AppTheme.HighContrast && e.Item.Selected ? AppTheme.SelectionText : AppTheme.Positive;
+        using var pen = new Pen(ink, Math.Max(1.5f, 1.7f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         e.Graphics.DrawLines(pen, [new PointF(r.Left + r.Width * .18f, r.Top + r.Height * .5f), new PointF(r.Left + r.Width * .42f, r.Top + r.Height * .73f), new PointF(r.Left + r.Width * .83f, r.Top + r.Height * .25f)]);
     }
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)

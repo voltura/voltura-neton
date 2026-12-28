@@ -37,12 +37,15 @@ internal sealed class NetworkSchedule(TimeProvider? timeProvider = null)
 
     internal string Describe()
     {
-        if (Due is not { } due) return "No scheduled change";
+        if (!scheduled) return "No scheduled change";
         TimeSpan remaining = Remaining;
+        DateTimeOffset due = clock.GetUtcNow() + remaining;
+        int minutes = (int)Math.Ceiling(remaining.TotalMinutes);
         string countdown = remaining <= TimeSpan.Zero ? "due now"
             : remaining.TotalMinutes < 1 ? "in less than a minute"
-            : remaining.TotalHours < 1 ? $"in {Math.Ceiling(remaining.TotalMinutes):0} minutes"
-            : $"in {(int)remaining.TotalHours}h {remaining.Minutes}m";
+            : minutes == 1 ? "in 1 minute"
+            : minutes < 60 ? $"in {minutes} minutes"
+            : $"in {minutes / 60}h {minutes % 60}m";
         return $"Turn internet {(Enabled ? "on" : "off")} {countdown} ({due.ToLocalTime():t})";
     }
 }

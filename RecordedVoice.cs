@@ -15,28 +15,47 @@ internal static class RecordedVoice
     {
         if (!Phrases.TryGetValue(text, out string? id)) return null;
         using var stream = typeof(RecordedVoice).Assembly.GetManifestResourceStream($"Voltura.NetOn.Voice.{id}.wav");
-        if (stream is null) return null;
-        using var reader = new BinaryReader(stream);
+        return stream is null ? null : ReadWave(stream);
+    }
+
+    // Missing or damaged embedded audio uses the same Windows speech fallback.
+    internal static byte[]? ReadWave(Stream stream)
+    {
+        if (stream.Length < 12) return null;
+        using var reader = new BinaryReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
         string FourCc() => System.Text.Encoding.ASCII.GetString(reader.ReadBytes(4));
-        if (FourCc() != "RIFF") throw new InvalidDataException("Invalid embedded voice recording.");
-        reader.ReadUInt32();
-        if (FourCc() != "WAVE") throw new InvalidDataException("Invalid embedded voice recording.");
+        if (FourCc() != "RIFF") return null;
+        long end = 8L + reader.ReadUInt32();
+        if (end < 12 || end > stream.Length || FourCc() != "WAVE") return null;
         bool validFormat = false;
-        while (stream.Position + 8 <= stream.Length)
+        long dataOffset = 0;
+        int dataLength = 0;
+        while (stream.Position + 8 <= end)
         {
             string chunk = FourCc();
             int length = reader.ReadInt32();
             long next = stream.Position + length + (length & 1);
-            if (length < 0 || next > stream.Length) throw new InvalidDataException("Invalid voice recording length.");
+            if (length < 0 || next > end) return null;
             if (chunk == "fmt ")
             {
+                if (length < 16 || validFormat) return null;
                 int format = reader.ReadUInt16(), channels = reader.ReadUInt16(), rate = reader.ReadInt32();
-                reader.ReadInt32(); reader.ReadUInt16(); int bits = reader.ReadUInt16();
-                validFormat = format == 1 && channels == 1 && rate == Speech.SampleRate && bits == 16;
+                int bytesPerSecond = reader.ReadInt32(), block = reader.ReadUInt16(), bits = reader.ReadUInt16();
+                if (format != 1 || channels != 1 || rate != Speech.SampleRate || bytesPerSecond != rate * 2 || block != 2 || bits != 16)
+                    return null;
+                validFormat = true;
             }
-            if (chunk == "data" && validFormat) return reader.ReadBytes(length);
+            if (chunk == "data")
+            {
+                if (length == 0 || length % 2 != 0 || dataLength != 0) return null;
+                dataOffset = stream.Position;
+                dataLength = length;
+            }
             stream.Position = next;
         }
-        throw new InvalidDataException("Embedded voice recording is not supported PCM audio.");
+        if (stream.Position != end || !validFormat || dataLength == 0) return null;
+        stream.Position = dataOffset;
+        byte[] pcm = reader.ReadBytes(dataLength);
+        return pcm.Length == dataLength ? pcm : null;
     }
 }
